@@ -77,15 +77,13 @@ export function generateForgotPasswordEmailTemplate(resetPasswordUrl) {
 </div>`;
 }
 
-export function generateForgotPasswordOtpEmailTemplate(otpCode) {
+export function generateForgotPasswordOtpEmailTemplate(otpCode, gymName = "AI Gym OS") {
   return `<div style="font-family: Arial, sans-serif; max-width: 500px; margin: auto; padding: 20px; border: 1px solid #ddd; border-radius: 10px; background-color: #ffffff; text-align: center; box-shadow: 0 4px 8px rgba(0,0,0,0.1);">
-    <img src="https://api.gymshood.com/assets/logo.png" alt="Gymshood Logo" style="max-width: 100px; margin-bottom: 10px;">
-    
-    <h2 style="color: #1e1e2f;">Reset Your <span style="color: #2ecc71;">Gymshood</span> Password</h2>
+    <h2 style="color: #1e1e2f;">Reset Your <span style="color: #f97316;">${gymName}</span> Password</h2>
     
     <p style="font-size: 16px; color: #555;">Use the OTP below to reset your <strong>gym account</strong> password:</p>
     
-    <div style="font-size: 24px; font-weight: bold; color: #2ecc71; padding: 10px; border: 2px dashed #2ecc71; display: inline-block; margin: 10px 0;">
+    <div style="font-size: 28px; font-weight: bold; letter-spacing: 4px; color: #f97316; padding: 12px 20px; border: 2px dashed #f97316; display: inline-block; margin: 15px 0; border-radius: 6px; background-color: #fff7ed;">
       ${otpCode}
     </div>
     
@@ -95,6 +93,26 @@ export function generateForgotPasswordOtpEmailTemplate(otpCode) {
     <hr style="border: none; border-top: 1px solid #ddd; margin: 20px 0;">
     
     <p style="font-size: 14px; font-weight: bold; color: #333;">Stay Fit, Stay Connected!</p>
-    <p style="font-size: 14px; color: #555;">– The Gymshood Team</p>
+    <p style="font-size: 14px; color: #555;">– The ${gymName} Team</p>
+  </div>`;
+}
+
+export function generateLoginOtpEmailTemplate(otpCode, gymName = "AI Gym OS") {
+  return `<div style="font-family: Arial, sans-serif; max-width: 500px; margin: auto; padding: 20px; border: 1px solid #ddd; border-radius: 10px; background-color: #ffffff; text-align: center; box-shadow: 0 4px 8px rgba(0,0,0,0.1);">
+    <h2 style="color: #1e1e2f;">Login to <span style="color: #f97316;">${gymName}</span></h2>
+    
+    <p style="font-size: 16px; color: #555;">Use the One-Time Password (OTP) below to log in securely to your account:</p>
+    
+    <div style="font-size: 28px; font-weight: bold; letter-spacing: 4px; color: #f97316; padding: 12px 20px; border: 2px dashed #f97316; display: inline-block; margin: 15px 0; border-radius: 6px; background-color: #fff7ed;">
+      ${otpCode}
+    </div>
+    
+    <p style="font-size: 14px; color: #666;">This login OTP is valid for 10 minutes. For your security, do not share this with anyone.</p>
+    <p style="font-size: 14px; color: #999;">If you did not attempt to log in, please secure your account immediately.</p>
+    
+    <hr style="border: none; border-top: 1px solid #ddd; margin: 20px 0;">
+    
+    <p style="font-size: 14px; font-weight: bold; color: #333;">Stay Strong & Active!</p>
+    <p style="font-size: 14px; color: #555;">– The ${gymName} Team</p>
   </div>`;
 }

@@ -58,13 +58,6 @@ export const connectDB = async () => {
       const { AdminUser } = await import('../models/admin_user_schema.js');
       const { ClientCompanyMaster } = await import('../models/client_company_schema.js');
       const {
-        AdminCompany,
-        AdminUserGroup,
-        AdminUserHierarchical,
-        AdminUserGroupPermission,
-        AdminUserPermission
-      } = await import('../models/admin_hierarchy_schema.js');
-      const {
         ClientCompanyUserGroup,
         ClientCompanyUser,
         ClientCompanyUserGroupPermission,
@@ -78,13 +71,6 @@ export const connectDB = async () => {
       await AdminUser.sync({ alter: true });
       await ClientCompanyMaster.sync({ alter: true });
 
-      // Sync Admin Hierarchy Tables
-      await AdminCompany.sync({ alter: true });
-      await AdminUserGroup.sync({ alter: true });
-      await AdminUserHierarchical.sync({ alter: true });
-      await AdminUserGroupPermission.sync({ alter: true });
-      await AdminUserPermission.sync({ alter: true });
-
       // Sync Client Company Hierarchy Tables
       await ClientCompanyUserGroup.sync({ alter: true });
       await ClientCompanyUser.sync({ alter: true });
@@ -94,6 +80,127 @@ export const connectDB = async () => {
       // Sync Global Menu Master
       const { GlobalMenuMaster } = await import('../models/global_menu_schema.js');
       await GlobalMenuMaster.sync({ alter: true });
+
+      // Ensure multi-branch schema & constraints exist before syncing AttendanceSettings
+      try {
+        const fs = await import('fs');
+        const path = await import('path');
+        const multiBranchMigrationPath = path.resolve('database/migrations/20261121_multi_branch_and_branch_permissions.sql');
+        if (fs.existsSync(multiBranchMigrationPath)) {
+          const mbSql = fs.readFileSync(multiBranchMigrationPath, 'utf8');
+          await sequelize.query(mbSql);
+        }
+      } catch (mbSyncErr) {
+        console.warn('Multi-branch migration warning:', mbSyncErr.message);
+      }
+
+      // Sync Attendance Settings and History tables
+      const { AttendanceSettings, AttendanceSettingsHistory } = await import('../models/schema.js');
+      await AttendanceSettings.sync({ alter: true });
+      await AttendanceSettingsHistory.sync({ alter: true });
+
+      // Sync Standard Workout Module Tables & Triggers
+      try {
+        const {
+          ExerciseMaster,
+          WorkoutMaster,
+          WorkoutSchedule,
+          WorkoutExercise,
+          MemberWorkoutAssignment,
+          MemberWorkoutCustomization,
+          MemberWorkoutProgress,
+          ExerciseReplacementRequest
+        } = await import('../models/workout_schema.js');
+
+        await ExerciseMaster.sync({ alter: true });
+        await WorkoutMaster.sync({ alter: true });
+        await WorkoutSchedule.sync({ alter: true });
+        await WorkoutExercise.sync({ alter: true });
+        await MemberWorkoutAssignment.sync({ alter: true });
+        await MemberWorkoutCustomization.sync({ alter: true });
+        await MemberWorkoutProgress.sync({ alter: true });
+        await ExerciseReplacementRequest.sync({ alter: true });
+
+        // Auto-run trigger migration script if exists
+        const fs = await import('fs');
+        const path = await import('path');
+        const workoutMigrationPath = path.resolve('database/migrations/20261031_create_standard_workout_system.sql');
+        if (fs.existsSync(workoutMigrationPath)) {
+          const workoutSql = fs.readFileSync(workoutMigrationPath, 'utf8');
+          await sequelize.query(workoutSql);
+        }
+      } catch (workoutSyncErr) {
+        console.warn('Workout module table sync warning:', workoutSyncErr.message);
+      }
+
+      // Sync Financial & Accounting Module Tables
+      try {
+        const {
+          FinancialAccountGroup,
+          FinancialAccount,
+          FinancialJournalEntry,
+          FinancialJournalLine,
+          FinancialExpenseCategory,
+          FinancialExpense,
+          FinancialDailyClosing,
+          FinancialReportSchedule,
+          FinancialGeneratedReport,
+          FinancialSavedReport,
+          FinancialReportExecution,
+          FinancialTaxMaster,
+          MembershipPlanChange
+        } = await import('../models/financial_management_schema.js');
+
+        await FinancialAccountGroup.sync({ alter: true });
+        await FinancialAccount.sync({ alter: true });
+        await FinancialJournalEntry.sync({ alter: true });
+        await FinancialJournalLine.sync({ alter: true });
+        await FinancialExpenseCategory.sync({ alter: true });
+        await FinancialExpense.sync({ alter: true });
+        await FinancialDailyClosing.sync({ alter: true });
+        await FinancialReportSchedule.sync({ alter: true });
+        await FinancialGeneratedReport.sync({ alter: true });
+        await FinancialSavedReport.sync({ alter: true });
+        await FinancialReportExecution.sync({ alter: true });
+
+        const fs = await import('fs');
+        const path = await import('path');
+        const taxAndPlanMigrationPath = path.resolve('database/migrations/20261120_create_tax_master_and_plan_changes.sql');
+        if (fs.existsSync(taxAndPlanMigrationPath)) {
+          const migrationSql = fs.readFileSync(taxAndPlanMigrationPath, 'utf8');
+          await sequelize.query(migrationSql);
+        } else {
+          await FinancialTaxMaster.sync({ alter: true });
+          await MembershipPlanChange.sync({ alter: true });
+        }
+      } catch (finSyncErr) {
+        console.warn('Financial module table sync warning:', finSyncErr.message);
+      }
+
+      // Auto-deploy Attendance Report Postgres Function
+      try {
+        const fs = await import('fs');
+        const path = await import('path');
+        const sqlPath = path.resolve('database/get_attendance_report_data.sql');
+        if (fs.existsSync(sqlPath)) {
+          const sql = fs.readFileSync(sqlPath, 'utf8');
+          await sequelize.query(sql);
+        }
+
+        const appSqlPath = path.resolve('database/get_user_app_attendance_data.sql');
+        if (fs.existsSync(appSqlPath)) {
+          const appSql = fs.readFileSync(appSqlPath, 'utf8');
+          await sequelize.query(appSql);
+        }
+
+        const memberDashSqlPath = path.resolve('database/get_member_dashboard_data.sql');
+        if (fs.existsSync(memberDashSqlPath)) {
+          const dashSql = fs.readFileSync(memberDashSqlPath, 'utf8');
+          await sequelize.query(dashSql);
+        }
+      } catch (funcErr) {
+        console.warn('Attendance report function sync warning:', funcErr.message);
+      }
     } catch (syncErr) {
       console.warn('Hierarchy & Rights table sync warning:', syncErr.message);
     }

@@ -2,9 +2,10 @@ import * as userRepository from "../repositories/userRepository.js";
 import bcrypt from "bcrypt";
 import crypto from "crypto";
 import { sendEmail } from "../utils/sendEmail.js";
-import { generateForgotPasswordOtpEmailTemplate } from "../utils/emailTemplate.js";
+import { generateForgotPasswordOtpEmailTemplate, generateLoginOtpEmailTemplate } from "../utils/emailTemplate.js";
 import { OAuth2Client } from "google-auth-library";
 import ErrorHandler from "../middlewares/errorMiddlewares.js";
+import { resolveCompanyForUser } from "../utils/sendCompanyEmail.js";
 
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
@@ -328,19 +329,24 @@ export const forgotPassword = async (email) => {
     console.info(`Password reset OTP for ${user.email}: ${resetOTP}`);
   }
 
-  const message = generateForgotPasswordOtpEmailTemplate(resetOTP);
+  // Resolve company for branding & SMTP
+  const company = await resolveCompanyForUser(user.id, user.email);
+  const gymName = company?.name || "AI Gym OS";
+  const message = generateForgotPasswordOtpEmailTemplate(resetOTP, gymName);
 
   try {
     await sendEmail({
       to: user.email,
-      subject: "🔐 Reset Your gymsHood Password - OTP Verification",
+      userId: user.id,
+      companyId: company?.id,
+      subject: `🔐 Reset Your ${gymName} Password - OTP Verification`,
       message,
     });
   } catch (error) {
     user.resetPasswordOTP = null;
     user.resetPasswordOTPExpire = null;
     await user.save({ validate: false });
-    throw new ErrorHandler("Failed to send OTP email.", 500);
+    throw new ErrorHandler(`Failed to send OTP email: ${error.message}`, 500);
   }
   return user;
 };
@@ -412,6 +418,101 @@ export const resetPassword = async (resetSessionId, password, confirmPassword) =
   user.resetPasswordExpire = null;
 
   await user.save();
+  return user;
+};
+
+// ============================================================================
+// LOGIN WITH OTP SERVICES
+// ============================================================================
+
+/**
+ * Request a Login OTP for a user
+ */
+export const requestLoginOTP = async (email, role = null) => {
+  if (!email) {
+    throw new ErrorHandler("Email is required.", 400);
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const user = await userRepository.findUserByEmailVerified(normalizedEmail);
+
+  if (!user) {
+    throw new ErrorHandler("No account found with this email address.", 404);
+  }
+
+  if (role && user.role !== role && !user.isSuperAdmin) {
+    throw new ErrorHandler(`Unauthorized role for this account.`, 403);
+  }
+
+  // Generate 6-digit OTP
+  const loginOTP = Math.floor(100000 + Math.random() * 900000);
+  user.loginOTP = loginOTP;
+  user.loginOTPExpire = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+  await user.save({ validate: false });
+
+  if (process.env.NODE_ENV === "development") {
+    console.info(`Login OTP for ${user.email}: ${loginOTP}`);
+  }
+
+  // Resolve company for SMTP & branding
+  const company = await resolveCompanyForUser(user.id, user.email);
+  const gymName = company?.name || "AI Gym OS";
+  const message = generateLoginOtpEmailTemplate(loginOTP, gymName);
+
+  try {
+    await sendEmail({
+      to: user.email,
+      userId: user.id,
+      companyId: company?.id,
+      subject: `🔑 Login OTP for ${gymName}`,
+      message,
+    });
+  } catch (error) {
+    user.loginOTP = null;
+    user.loginOTPExpire = null;
+    await user.save({ validate: false });
+    throw new ErrorHandler(`Failed to send Login OTP: ${error.message}`, 500);
+  }
+
+  return {
+    email: user.email,
+    gymName,
+    expiresIn: "10 minutes"
+  };
+};
+
+/**
+ * Verify Login OTP and authenticate user
+ */
+export const verifyLoginOTP = async (email, otp) => {
+  if (!email || !otp) {
+    throw new ErrorHandler("Email and OTP are required.", 400);
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const user = await userRepository.findUserByEmailVerified(normalizedEmail);
+
+  if (!user) {
+    throw new ErrorHandler("Invalid email.", 400);
+  }
+
+  if (!user.loginOTP) {
+    throw new ErrorHandler("No login OTP requested. Please request an OTP first.", 400);
+  }
+
+  if (user.loginOTP !== Number(otp)) {
+    throw new ErrorHandler("Invalid OTP.", 400);
+  }
+
+  if (new Date(user.loginOTPExpire).getTime() < Date.now()) {
+    throw new ErrorHandler("Login OTP has expired. Please request a new one.", 400);
+  }
+
+  // Clear OTP upon successful verification
+  user.loginOTP = null;
+  user.loginOTPExpire = null;
+  await user.save({ validate: false });
+
   return user;
 };
 

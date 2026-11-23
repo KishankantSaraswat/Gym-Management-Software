@@ -1,28 +1,24 @@
-import cron from "node-cron"
-import { UserPlan, UserGymLog } from "../models/index.js";
+import cron from "node-cron";
+import { Op } from "sequelize";
+import { UserPlan } from "../models/index.js";
+import memberPlanLifecycleService from "./memberPlanLifecycleService.js";
 
-// Cron job runs every 12 hours (00:00 and 12:00)
-cron.schedule('0 0,12 * * *', async () => {
-  console.log('[CRON] Running streak updater...');
+// Cron job runs every hour to expire overdue plans and activate due scheduled plan changes
+cron.schedule('0 * * * *', async () => {
+  console.log('[CRON] Running hourly membership expiry & scheduled plan activation...');
 
   try {
-    const activePlans = await UserPlan.findAll({ where: { isExpired: false } });
+    const now = new Date();
+    await UserPlan.update(
+      { isExpired: true },
+      { where: { isExpired: false, maxExpiryDate: { [Op.lt]: now } } }
+    );
 
-    // Unique planIds if needed
-    const userIds = activePlans.map(plan => plan.userId.toString());
-    const uniqueUserIds = [...new Set(userIds)];
-
-    for (const userId of uniqueUserIds) {
-      const userGymLogs = await UserGymLog.findAll({ where: { userId } });
-
-      for (const userGymLog of userGymLogs) {
-        // TODO: streak(userGymLog); // Updated logic inside
-        await userGymLog.save();
-      }
+    const activated = await memberPlanLifecycleService.activateDueScheduledPlans();
+    if (activated.length > 0) {
+      console.log(`[CRON] Activated ${activated.length} scheduled plan change(s)`);
     }
-
-    console.log('[CRON] Streaks updated successfully');
   } catch (error) {
-    console.error('[CRON] Error while updating streaks:', error);
+    console.error('[CRON] Error during membership lifecycle check:', error);
   }
 });

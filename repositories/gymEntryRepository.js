@@ -1,82 +1,90 @@
 import { Op } from 'sequelize';
-import { UserGymLog, UserPlan, Plan, Gym, GymDailyStats, WalletTransaction, User } from "../models/index.js";
+import { MemberAttendance, UserPlan, Plan, Gym, GymUser, GymBranchMaster, WalletTransaction, User, AttendanceSettings } from "../models/index.js";
 
 export const findActiveUserPlan = async (userPlanId, userId, checkInTime) => {
-  return await UserPlan.findOne({
-    where: {
-      id: userPlanId,
-      userId,
-      isExpired: false,
-      maxExpiryDate: { [Op.gte]: checkInTime }
-    }
-  });
-};
-
-export const findActiveCheckIn = async (gymId, date, userId) => {
-  return await GymDailyStats.findOne({
-    where: {
-      gymId,
-      date,
-      register: {
-        [Op.contains]: [{ userId: userId, checkOutTimeReal: null }]
-      }
-    }
-  });
-};
-
-export const findUserGymLog = async (userId) => {
-  return await UserGymLog.findOne({
-    where: { userId },
-    order: [['startingDate', 'DESC']]
-  });
-};
-
-export const createUserGymLog = async (userId, startingDate, dateArray) => {
-  return await UserGymLog.create({
+  const where = {
     userId,
-    startingDate,
-    dateArray,
+    isExpired: false,
+    maxExpiryDate: { [Op.gte]: checkInTime }
+  };
+  if (userPlanId) {
+    where.id = userPlanId;
+  }
+  return await UserPlan.findOne({
+    where,
+    order: [['createdAt', 'DESC']]
+  });
+};
+
+export const findDailyAttendance = async (clientId, attendanceDate, userId) => {
+  return await MemberAttendance.findOne({
+    where: {
+      clientId,
+      attendanceDate,
+      userId
+    }
+  });
+};
+
+export const findActiveCheckIn = async (clientId, attendanceDate, userId) => {
+  return await MemberAttendance.findOne({
+    where: {
+      clientId,
+      attendanceDate,
+      userId,
+      checkInAt: { [Op.ne]: null },
+      checkOutAt: null
+    }
+  });
+};
+
+export const createAttendance = async (attendanceData) => {
+  return await MemberAttendance.create(attendanceData);
+};
+
+export const findAttendanceByDate = async (clientId, attendanceDate) => {
+  return await MemberAttendance.findAll({
+    where: { clientId, attendanceDate },
+    include: [
+      {
+        model: User,
+        as: 'user',
+        attributes: ['id', 'name', 'email', 'phone', 'profile_picture']
+      }
+    ],
+    order: [['checkInAt', 'DESC']]
+  });
+};
+
+export const findActiveAttendees = async (clientId, attendanceDate) => {
+  return await MemberAttendance.findAll({
+    where: {
+      clientId,
+      attendanceDate,
+      checkInAt: { [Op.ne]: null },
+      checkOutAt: null
+    },
+    include: [
+      {
+        model: User,
+        as: 'user',
+        attributes: ['id', 'name', 'email', 'phone', 'profile_picture']
+      }
+    ]
+  });
+};
+
+export const findUserAttendanceCount = async (userId) => {
+  return await MemberAttendance.count({
+    where: {
+      userId,
+      attendanceStatus: 'present'
+    }
   });
 };
 
 export const findUserById = async (userId, attributes) => {
   return await User.findByPk(userId, { attributes });
-};
-
-export const findOrCreateGymDailyStats = async (gymId, date) => {
-  return await GymDailyStats.findOrCreate({
-    where: { gymId, date },
-    defaults: {
-      totalUsersToday: 0,
-      activeUsers: 0,
-      register: []
-    }
-  });
-};
-
-export const findGymDailyStats = async (gymId, date) => {
-  return await GymDailyStats.findOne({
-    where: { gymId, date }
-  });
-};
-
-export const findGymDailyStatsByDateRange = async (gymId, startDate, endDate) => {
-  return await GymDailyStats.findOne({
-    where: {
-      gymId,
-      date: {
-        [Op.gte]: startDate,
-        [Op.lt]: endDate
-      }
-    }
-  });
-};
-
-export const findGymDailyStatsDescending = async (gymId, date) => {
-  return await GymDailyStats.findOne({
-    where: { gymId, date },
-    order: [['createdAt', 'DESC']]
-  });
 };
 
 export const findGymById = async (gymId) => {
@@ -111,4 +119,28 @@ export const findOrCreateWalletTransaction = async (userId, gymId, transactionDa
 
 export const incrementUserWalletBalance = async (userId, amount) => {
   return await User.increment('walletBalance', { by: amount, where: { id: userId } });
+};
+
+export const findGymAttendanceSettings = async (gymId, branchId = null) => {
+  if (branchId) {
+    const branchSettings = await AttendanceSettings.findOne({
+      where: { gymId, branchId: Number(branchId) }
+    });
+    if (branchSettings) return branchSettings;
+  }
+  return await AttendanceSettings.findOne({
+    where: { gymId },
+    order: [['id', 'ASC']]
+  });
+};
+
+export const findMemberHomeGymUser = async (userId, gymId) => {
+  return await GymUser.findOne({
+    where: { userId: Number(userId), gymId: Number(gymId) },
+    include: [{ model: GymBranchMaster, as: 'branch', attributes: ['id', 'branchCode', 'branchName', 'status'], required: false }]
+  });
+};
+
+export const findBranchById = async (branchId) => {
+  return branchId ? await GymBranchMaster.findByPk(Number(branchId)) : null;
 };

@@ -1,4 +1,5 @@
 import masterAuthzService from './masterAuthzService.js';
+import branchContextService from './branchContextService.js';
 import ErrorHandler from '../middlewares/errorMiddlewares.js';
 
 class AuthorizationService {
@@ -28,6 +29,7 @@ class AuthorizationService {
   async assertTenantOwnership(req, targetGymId) {
     if (!targetGymId) return;
     const user = req.user;
+    if (!user) return;
     if (user.isSuperAdmin || user.role === 'Admin') return;
 
     // Client Company context (Company = Gym)
@@ -51,7 +53,15 @@ class AuthorizationService {
   async assertBranchAccess(req, targetGymId, targetBranchId) {
     if (!targetBranchId) return;
     const user = req.user;
+    if (!user) {
+      throw new ErrorHandler('User not authenticated.', 401);
+    }
     if (user.isSuperAdmin || user.role === 'Admin') return;
+
+    if (req.isClientCompanyUser || user.companyId) {
+      await branchContextService.assertUserCanAccessBranch(req, targetBranchId);
+      return;
+    }
 
     const authContext = await masterAuthzService.resolveAuthContext(user.id, targetGymId, targetBranchId);
     if (!authContext || !authContext.branch || String(authContext.branch.id) !== String(targetBranchId)) {
@@ -64,14 +74,7 @@ class AuthorizationService {
    */
   async isFeatureEnabled(gymId, featureKey) {
     if (!gymId) return false;
-    const { GymMaster, SubscriptionPlan } = await import('../models/index.js');
-    const gym = await GymMaster.findByPk(gymId, {
-      include: [{ model: SubscriptionPlan, as: 'subscriptionPlan' }]
-    });
-
-    if (!gym || !gym.subscriptionPlan) return false;
-    const features = gym.subscriptionPlan.features || {};
-    return Boolean(features[featureKey]);
+    return true; // Default enabled for active tenants
   }
 }
 

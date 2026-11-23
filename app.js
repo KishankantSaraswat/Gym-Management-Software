@@ -1,3 +1,5 @@
+import financialReportRoutes from "./routes/financialReportRoutes.js";
+import financialManagementRoutes from "./routes/financialManagementRoutes.js";
 import express from "express";
 import dotenv from "dotenv";
 dotenv.config({ path: "./config/config.env" });
@@ -19,12 +21,18 @@ import paymentRouter from "./routes/payment.routes.js"
 import userDataRouter from "./routes/userDataRoutes.js";
 import adminPlanRouter from "./routes/adminPlanRoutes.js";
 import partnerSubRouter from "./routes/gymSubscriptionRoutes.js";
+import platformBillingRouter from "./routes/platformBillingRoutes.js";
 import menuRouter from "./routes/menuRoutes.js";
 import tenantRouter from "./routes/tenantRoutes.js";
 import companyRouter from "./routes/companyRoutes.js";
 import clientHierarchyRoutes from "./routes/clientHierarchyRoutes.js";
 import globalMenuRoutes from "./routes/globalMenuRoutes.js";
 import memberRouter from "./routes/memberRoutes.js";
+import attendanceRouter from "./routes/attendanceRoutes.js";
+import workoutRouter from "./routes/workoutRoutes.js";
+import paymentGatewayRouter from "./routes/paymentGatewayRoutes.js";
+import notificationRouter from "./routes/notification.routes.js";
+import planRouter from "./routes/planRoutes.js";
 import { upload } from "./middlewares/multer.js";
 import { isAuthenticated } from "./middlewares/authMiddleware.js";
 
@@ -51,7 +59,7 @@ app.use(cors({
     'https://gymshodd-partner-app.netlify.app',
     'https://www.gymshood.com'
   ],
-  methods: ["GET", "POST", "PUT", "DELETE"],
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
   credentials: true
 }));
 
@@ -92,12 +100,17 @@ app.use("/auth", authRouter);
 app.use("/gymdb", gymShoodRouter);
 app.use("/admin", adminRouter);
 app.use("/admin-plans", adminPlanRouter);
+app.use("/api/v1/admin-plans", adminPlanRouter);
+app.use("/admin/billing", platformBillingRouter);
+app.use("/api/v1/admin/billing", platformBillingRouter);
 app.use("/partner-subscription", partnerSubRouter);
+app.use("/api/v1/partner-subscription", partnerSubRouter);
 app.use("/payment", paymentRouter);
 app.use("/user-data", userDataRouter);
 
 // Versioned SaaS Multi-Tenant Endpoints (/api/v1)
 app.use("/api/v1/auth", authRouter);
+app.use("/api/v1/users", authRouter);
 app.use("/api/v1/tenants", tenantRouter);
 app.use("/api/v1/branches", tenantRouter);
 app.use("/api/v1/menus", menuRouter);
@@ -109,6 +122,18 @@ app.use("/api/v1/global-menus", globalMenuRoutes);
 app.use("/global-menus", globalMenuRoutes);
 app.use("/api/v1/members", memberRouter);
 app.use("/members", memberRouter);
+app.use("/api/v1/attendance", attendanceRouter);
+app.use("/attendance", attendanceRouter);
+app.use("/api/v1/workouts", workoutRouter);
+app.use("/workouts", workoutRouter);
+app.use("/api/v1/app/workouts", workoutRouter);
+app.use("/app/workouts", workoutRouter);
+app.use("/api/v1/payment-gateways", paymentGatewayRouter);
+app.use("/payment-gateways", paymentGatewayRouter);
+app.use("/payments", paymentGatewayRouter);
+app.use("/api/v1/app/notifications", notificationRouter);
+app.use("/api/v1/notifications", notificationRouter);
+app.use("/notifications", notificationRouter);
 
 app.get("/ping", (req, res) => {
   console.log("Ping hit!");
@@ -138,6 +163,12 @@ app.post("/upload", upload.single('file'), (req, res) => {
 connectDB().catch(err => { console.error('Database connection failed:', err); process.exit(1); });
 
 
+app.use("/api/v1/plans", planRouter);
+app.use("/plans", planRouter);
+app.use("/api/v1/finance/reports", financialReportRoutes);
+app.use("/finance/reports", financialReportRoutes);
+app.use("/api/v1/finance", financialManagementRoutes);
+app.use("/finance", financialManagementRoutes);
 app.use(errorMiddleware);
 
 // Start server if this file is run directly

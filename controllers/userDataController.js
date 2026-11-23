@@ -10,10 +10,10 @@ import {
 // Create or Update user data by userId (upsert)
 export const createUserData = catchAsyncErrors(async (req, res, next) => {
   const targetUserId = req.params.userId || req.body.userId;
-  if (targetUserId && targetUserId !== req.user.id && req.user.role !== 'Admin' && !req.user.isSuperAdmin) {
+  if (targetUserId && String(targetUserId) !== String(req.user.id) && req.user.role !== 'Admin' && !req.user.isSuperAdmin) {
     return next(new ErrorHandler("Access denied: You cannot modify another user's profile data", 403));
   }
-  const payload = { ...req.body, userId: req.params.userId || req.body.userId || req.user.id };
+  const payload = { ...req.body, userId: Number(req.params.userId || req.body.userId || req.user.id) };
   const userData = await createOrUpdateUserData(payload);
   res.status(201).json({ message: "User data created/updated", userData });
 });
@@ -21,7 +21,7 @@ export const createUserData = catchAsyncErrors(async (req, res, next) => {
 // Update user data by userId
 export const updateUserData = catchAsyncErrors(async (req, res, next) => {
   const userId = req.params.userId;
-  if (req.user.id !== userId && req.user.role !== 'Admin' && !req.user.isSuperAdmin) {
+  if (String(req.user.id) !== String(userId) && req.user.role !== 'Admin' && !req.user.isSuperAdmin) {
     return next(new ErrorHandler("Access denied: You can only update your own user data", 403));
   }
 
@@ -34,7 +34,7 @@ export const updateUserData = catchAsyncErrors(async (req, res, next) => {
 // Delete user data by userId
 export const deleteUserData = catchAsyncErrors(async (req, res, next) => {
   const userId = req.params.userId;
-  if (req.user.id !== userId && req.user.role !== 'Admin' && !req.user.isSuperAdmin) {
+  if (String(req.user.id) !== String(userId) && req.user.role !== 'Admin' && !req.user.isSuperAdmin) {
     return next(new ErrorHandler("Access denied: You can only delete your own user data", 403));
   }
   
@@ -46,7 +46,7 @@ export const deleteUserData = catchAsyncErrors(async (req, res, next) => {
 // Get user data by userId
 export const getUserData = catchAsyncErrors(async (req, res, next) => {
   const userId = req.params.userId;
-  if (req.user.id !== userId && req.user.role !== 'Admin' && !req.user.isSuperAdmin) {
+  if (String(req.user.id) !== String(userId) && req.user.role !== 'Admin' && !req.user.isSuperAdmin) {
     return next(new ErrorHandler("Access denied: You can only view your own user data", 403));
   }
 

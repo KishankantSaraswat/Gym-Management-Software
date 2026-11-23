@@ -13,6 +13,9 @@ import {
   googleLogin,
   updateUserProfile,
   updateFcmToken,
+  requestLoginOTP,
+  loginWithOTP,
+  updateUserTheme
 } from "../controllers/authController.js";
 import { adminLogin } from "../controllers/adminAuthController.js";
 import { isAuthenticated } from "../middlewares/authMiddleware.js";
@@ -79,7 +82,14 @@ router.post("/password/forgot", forgotPassword);
 router.post("/password/verify-reset-otp", verifyResetOTP);
 router.put("/password/reset", resetPassword);
 
+// OTP-based Login
+router.post("/login/otp/request", requestLoginOTP);
+router.post("/login/otp/verify", loginWithOTP);
+router.post("/login-with-otp", loginWithOTP);
+
 router.post("/google-login", googleLogin);
 router.put('/update-fcm-token', isAuthenticated, updateFcmToken);
+router.patch('/theme', isAuthenticated, updateUserTheme);
+router.put('/theme', isAuthenticated, updateUserTheme);
 
 export default router;

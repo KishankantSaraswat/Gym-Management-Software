@@ -5,19 +5,41 @@ import { assertTenantOwnership } from "../services/authorizationService.js";
 
 export const qrCheckIn = catchAsyncErrors(async (req, res, next) => {
   try {
-    const { userPlanId } = req.body;
+    const userPlanId = req.body?.userPlanId || req.body?.planId || null;
+    const qrToken = req.body?.qrToken || req.body?.token || null;
+    const gymId = req.body?.gymId || null;
+    const branchId = req.body?.branchId || req.headers['x-branch-id'] || null;
     const userId = req.user.id;
 
-    const result = await gymEntryService.processQrCheckIn(userId, userPlanId);
+    const result = await gymEntryService.processQrCheckIn(userId, userPlanId, {
+      qrToken,
+      gymId,
+      branchId
+    });
 
     res.status(200).json({
       success: true,
       message: "Check-in successful",
       checkOutTime: result.checkOutTime,
       remainingDays: result.remainingDays,
+      status: result.status,
+      branchId: result.branchId,
+      branchName: result.branchName,
+      showSuccessMessage: result.showSuccessMessage
     });
   } catch (error) {
-    if (error.message === "No active plan found" || error.message === "User already checked in the gym (duplicate request)") {
+    if (error.statusCode) {
+      return next(error);
+    }
+    if (
+      error.message === "No active plan found" ||
+      error.message.includes("already checked in") ||
+      error.message.includes("closed") ||
+      error.message.includes("disabled") ||
+      error.message.includes("expired") ||
+      error.message.includes("Invalid or expired QR code") ||
+      error.message.includes("membership is required")
+    ) {
       return next(new ErrorHandler(error.message, 400));
     }
     return next(error);
@@ -154,7 +176,6 @@ export const cleanExpiredUsers = catchAsyncErrors(async (req, res) => {
 export const getActiveCapacity = catchAsyncErrors(async (req, res, next) => {
   try {
     const { gymId } = req.params;
-    await assertTenantOwnership(req, gymId);
     const result = await gymEntryService.fetchActiveCapacity(gymId);
 
     if (!result.isOpen) {

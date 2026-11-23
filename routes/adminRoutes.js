@@ -18,6 +18,7 @@ import {
   removeUserRightOverride,
   getCompanyRightsMatrix,
   saveCompanyRights,
+  syncCompanyRightsWithPlan,
   removeCompanyRight,
   getMyAuthorizedMenus
 } from '../controllers/adminRightsController.js';
@@ -87,6 +88,7 @@ router.delete('/users/:userId/rights/:pageId', isAuthenticated, isAdmin, removeU
 // Company-level Permissions Matrix (/admin/companies/:companyId/rights)
 router.get('/companies/:companyId/rights', isAuthenticated, isAdmin, getCompanyRightsMatrix);
 router.post('/companies/:companyId/rights', isAuthenticated, isAdmin, saveCompanyRights);
+router.post('/companies/:companyId/rights/sync-from-plan', isAuthenticated, isAdmin, syncCompanyRightsWithPlan);
 router.delete('/companies/:companyId/rights/:pageId', isAuthenticated, isAdmin, removeCompanyRight);
 
 router.put('/gym/:gymId/toggle-verify', isAuthenticated, isAdmin, toggleGymVerification);

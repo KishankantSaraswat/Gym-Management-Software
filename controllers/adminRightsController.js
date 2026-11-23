@@ -4,6 +4,7 @@ import {
   UserMasterRight,
   CompanyMasterRight,
   ClientCompanyMaster,
+  AdminPlan,
   AdminUser,
   GlobalMenuMaster,
   ClientMenuMaster
@@ -11,6 +12,8 @@ import {
 import { catchAsyncErrors } from '../middlewares/catchAsyncErrors.js';
 import ErrorHandler from '../middlewares/errorMiddlewares.js';
 import { resolveUserRights } from './adminAuthController.js';
+import branchContextService from '../services/branchContextService.js';
+import { syncCompanyRightsFromPlan } from '../services/platformPlanService.js';
 
 /**
  * =========================================================================
@@ -442,13 +445,20 @@ export const getCompanyRightsMatrix = catchAsyncErrors(async (req, res, next) =>
     };
   });
 
+  const currentPlan = company.current_plan_id
+    ? await AdminPlan.findByPk(company.current_plan_id, { attributes: ['id', 'code', 'name'] })
+    : null;
+
   res.status(200).json({
     success: true,
     company: {
       id: company.id,
       name: company.name,
       email: company.email,
-      mobile_no: company.mobile_no
+      mobile_no: company.mobile_no,
+      current_plan_id: company.current_plan_id || null,
+      rights_override_mode: company.rights_override_mode || 'plan_synced',
+      current_plan: currentPlan
     },
     rights: matrix
   });
@@ -499,9 +509,36 @@ export const saveCompanyRights = catchAsyncErrors(async (req, res, next) => {
     }
   }
 
+  await company.update({ rights_override_mode: 'custom_override' });
+  await branchContextService.invalidateBranchPermissionCache(company.id);
+
   res.status(200).json({
     success: true,
-    message: `Company permissions updated successfully for '${company.name || 'Company #' + company.id}'.`
+    rights_override_mode: 'custom_override',
+    message: `Company permissions updated (Custom Override) for '${company.name || 'Company #' + company.id}'.`
+  });
+});
+
+/**
+ * Resync Company Permissions back to its assigned SaaS Plan template
+ * POST /admin/companies/:companyId/rights/sync-from-plan
+ */
+export const syncCompanyRightsWithPlan = catchAsyncErrors(async (req, res, next) => {
+  const { companyId } = req.params;
+  const company = await ClientCompanyMaster.findByPk(companyId);
+  if (!company) {
+    return next(new ErrorHandler("Client company not found.", 404));
+  }
+  const planId = req.body?.planId || company.current_plan_id;
+  if (!planId) {
+    return next(new ErrorHandler("Company does not have an assigned SaaS plan yet.", 400));
+  }
+  const result = await syncCompanyRightsFromPlan(company.id, planId, { force: true });
+  res.status(200).json({
+    success: true,
+    rights_override_mode: 'plan_synced',
+    result,
+    message: `Company permissions resynced from plan successfully.`
   });
 });
 
@@ -519,6 +556,12 @@ export const removeCompanyRight = catchAsyncErrors(async (req, res, next) => {
   if (!deleted) {
     return next(new ErrorHandler("No permission found for this page on this company.", 404));
   }
+
+  await ClientCompanyMaster.update(
+    { rights_override_mode: 'custom_override' },
+    { where: { id: companyId } }
+  );
+  await branchContextService.invalidateBranchPermissionCache(Number(companyId));
 
   res.status(200).json({
     success: true,

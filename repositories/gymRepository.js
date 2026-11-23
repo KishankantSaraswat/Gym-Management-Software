@@ -34,9 +34,13 @@ export const upsertVerificationDocument = async (docData, options = {}) => {
   return await VerificationDocument.upsert(docData, options);
 };
 
-export const getActiveUserPlansByGymId = async (gymId) => {
+export const getActiveUserPlansByGymId = async (gymId, branchId = null) => {
   return await UserPlan.findAll({
-    where: { gymId, isExpired: false },
+    where: {
+      gymId,
+      isExpired: false,
+      ...(branchId ? { branchId: Number(branchId) } : {})
+    },
     attributes: [[sequelize.fn('DISTINCT', sequelize.col('userId')), 'userId']],
     raw: true,
   });
@@ -47,7 +51,7 @@ export const createAnnouncement = async (announcementData) => {
 };
 
 export const findUserPlansByUserId = async (userId) => {
-  return await UserPlan.findAll({ where: { userId, isExpired: false }, attributes: ['gymId'] });
+  return await UserPlan.findAll({ where: { userId, isExpired: false }, attributes: ['gymId', 'branchId'] });
 };
 
 export const findAnnouncements = async (options = {}) => {

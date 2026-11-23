@@ -3,25 +3,21 @@ import ErrorHandler from "../middlewares/errorMiddlewares.js";
 import { sequelize } from '../database/db.js';
 import { sendPushNotification } from "../utils/notificationUtils.js";
 import { Op } from 'sequelize';
-import { User, GymMedia, VerificationDocument, Gym } from "../models/index.js";
+import { User, GymMedia, VerificationDocument, Gym, GymAnnouncement, ClientCompanyMaster } from "../models/index.js";
+import authorizationService from "./authorizationService.js";
 
 export const registerGymService = async (userData, gymData) => {
   if (userData.role !== 'GymOwner') {
     throw new ErrorHandler("Only gym owners can register gyms", 403);
   }
 
-  const { GymMaster, GymBranchMaster, GymUser, GymBranchUser, GymUserGroup, UserGroupMaster, SubscriptionPlan, GymPermission, UserPermissionMaster } = await import('../models/index.js');
+  const { GymMaster, GymBranchMaster, GymUser, GymBranchUser, GymUserGroup, UserGroupMaster, GymPermission, UserPermissionMaster } = await import('../models/index.js');
 
   // Check if owner already has a tenant in gym_master
   let gymMaster = await GymMaster.findOne({ where: { ownerId: userData.id, status: 'active' } });
 
   if (gymMaster) {
-    // Check subscription plan limit for multi-branch
-    let maxBranches = 1;
-    if (gymMaster.subscriptionPlanId) {
-      const plan = await SubscriptionPlan.findByPk(gymMaster.subscriptionPlanId);
-      if (plan) maxBranches = plan.maxBranches;
-    }
+    let maxBranches = 10;
 
     const currentBranchCount = await GymBranchMaster.count({ where: { gymId: gymMaster.id } });
     if (currentBranchCount >= maxBranches) {
@@ -215,16 +211,29 @@ export const updateGymService = async (gymId, userId, updateData) => {
       }
       gym.equipmentList = updateData.equipmentList;
     } else if (update === 'location') {
-      if (typeof updateData.location === 'object') {
-        const currentLoc = gym.location || {};
-        gym.location = {
-          address: updateData.location.address || currentLoc.address,
-          coordinates: updateData.location.coordinates || currentLoc.coordinates
-        };
+      if (typeof updateData.location === 'object' && updateData.location !== null) {
+        if (updateData.location.address !== undefined) gym.address = updateData.location.address;
+        if (updateData.location.pincode !== undefined) gym.pincode = updateData.location.pincode;
+        if (Array.isArray(updateData.location.coordinates) && updateData.location.coordinates.length >= 2) {
+          gym.longitude = updateData.location.coordinates[0];
+          gym.latitude = updateData.location.coordinates[1];
+        }
+      } else if (typeof updateData.location === 'string') {
+        gym.address = updateData.location;
+      }
+    } else if (update === 'gymType') {
+      const val = (updateData.gymType || '').toLowerCase().trim();
+      const validTypes = ['unisex', 'men-only', 'women-only', 'fitness-studio'];
+      if (validTypes.includes(val)) {
+        gym.gymType = val;
+      } else if (val.includes('men') && !val.includes('women') && !val.includes('unisex')) {
+        gym.gymType = 'men-only';
+      } else if (val.includes('women')) {
+        gym.gymType = 'women-only';
+      } else if (val.includes('studio') || val.includes('fitness')) {
+        gym.gymType = 'fitness-studio';
       } else {
-        const currentLoc = gym.location || {};
-        currentLoc.address = updateData.location;
-        gym.location = currentLoc;
+        gym.gymType = 'unisex';
       }
     } else {
       gym[update] = updateData[update];
@@ -379,34 +388,61 @@ export const addUpdateVerificationDocumentsService = async (userId, docData) => 
   return doc;
 };
 
-export const createGymAnnouncementService = async (userId, message) => {
-  const gym = await gymRepo.findGymByOwnerId(userId);
-  if (!gym) {
-    throw new ErrorHandler('Gym not found for this user.', 404);
-  }
-
-  const gymId = gym.id;
-
+export const createGymAnnouncementService = async (actorOrUserId, message, options = {}) => {
   if (!message) throw new ErrorHandler("Message required", 400);
 
-  const activePlans = await gymRepo.getActiveUserPlansByGymId(gymId);
+  const { branchId = null, isClientCompanyUser = false } = options;
+  const actorObj = typeof actorOrUserId === 'object' && actorOrUserId !== null ? actorOrUserId : null;
+  const rawUserId = actorObj ? actorObj.id : actorOrUserId;
+  const companyId = actorObj?.companyId || null;
+
+  let gym = null;
+  let gymName = '';
+  let safeCreatedBy = null;
+
+  if (isClientCompanyUser || companyId) {
+    const targetGymId = Number(companyId);
+    gym = await gymRepo.findGymById(targetGymId);
+    const company = !gym ? await ClientCompanyMaster.findByPk(targetGymId) : null;
+    if (!gym && !company) {
+      throw new ErrorHandler('Gym or company not found for this user.', 404);
+    }
+    gymName = gym?.name || company?.name || 'Facility';
+    if (gym?.ownerId) {
+      const ownerRow = await User.findByPk(gym.ownerId, { attributes: ['id'] });
+      safeCreatedBy = ownerRow ? ownerRow.id : null;
+    }
+  } else {
+    gym = await gymRepo.findGymByOwnerId(rawUserId);
+    if (!gym) {
+      throw new ErrorHandler('Gym not found for this user.', 404);
+    }
+    gymName = gym.name;
+    safeCreatedBy = rawUserId;
+  }
+
+  const gymId = Number(gym?.id || companyId);
+  const resolvedBranchId = branchId ? Number(branchId) : null;
+
+  const activePlans = await gymRepo.getActiveUserPlansByGymId(gymId, resolvedBranchId);
   const targetUsers = activePlans.map(p => p.userId);
-  console.log(`📢 Announcement being created for Gym ${gym.name}. Resolved ${targetUsers.length} target users.`);
+  console.log(`📢 Announcement being created for Gym ${gymName}. Resolved ${targetUsers.length} target users.`);
 
   const announcement = await gymRepo.createAnnouncement({
     gymId,
+    branchId: resolvedBranchId,
     message,
     targetUsers,
-    createdBy: userId
+    createdBy: safeCreatedBy
   });
 
   if (targetUsers.length > 0) {
     console.log("🚀 Triggering push notification utility...");
     sendPushNotification(
       targetUsers,
-      `New Announcement from ${gym.name}`,
+      `New Announcement from ${gymName}`,
       message,
-      { type: "GYM_ANNOUNCEMENT", gymId: gymId.toString() }
+      { type: "GYM_ANNOUNCEMENT", gymId: gymId.toString(), ...(resolvedBranchId ? { branchId: String(resolvedBranchId) } : {}) }
     );
   } else {
     console.warn("⚠️ No target users found with active plans to send notifications to.");
@@ -415,12 +451,16 @@ export const createGymAnnouncementService = async (userId, message) => {
   return announcement;
 };
 
-export const getUserAnnouncementsByGymService = async (user) => {
+export const getUserAnnouncementsByGymService = async (user, branchId = null, options = {}) => {
   const userId = user.id;
   const role = user.role;
+  const isClientUser = Boolean(options.isClientCompanyUser || user.companyId);
   let gymIds = [];
+  let memberBranchIds = [];
 
-  if (role === 'GymOwner') {
+  if (isClientUser && user.companyId) {
+    gymIds = [Number(user.companyId)];
+  } else if (role === 'GymOwner') {
     const ownerGym = await gymRepo.findGymByOwnerId(userId, { attributes: ['id'] });
     if (ownerGym) {
       gymIds = [ownerGym.id];
@@ -428,15 +468,23 @@ export const getUserAnnouncementsByGymService = async (user) => {
   } else {
     const userPlans = await gymRepo.findUserPlansByUserId(userId);
     gymIds = userPlans.map(plan => plan.gymId);
+    memberBranchIds = userPlans.map(plan => plan.branchId).filter(Boolean);
   }
 
   if (!gymIds.length) {
     return [];
   }
 
+  const where = { gymId: { [Op.in]: gymIds } };
+  if (branchId) {
+    where[Op.or] = [{ branchId: Number(branchId) }, { branchId: null }];
+  } else if (!isClientUser && role !== 'GymOwner' && memberBranchIds.length > 0) {
+    where[Op.or] = [{ branchId: null }, { branchId: { [Op.in]: memberBranchIds } }];
+  }
+
   const announcements = await gymRepo.findAnnouncements({
-    where: { gymId: { [Op.in]: gymIds } },
-    attributes: ['id', 'message', 'gymId', 'createdAt', 'updatedAt'],
+    where,
+    attributes: ['id', 'message', 'gymId', 'branchId', 'createdAt', 'updatedAt'],
     include: [
       {
         model: Gym,
@@ -457,7 +505,23 @@ export const getUserAnnouncementsByGymService = async (user) => {
   return announcements;
 };
 
-export const deleteGymAnnouncementService = async (announcementId, userId) => {
+export const deleteGymAnnouncementService = async (announcementId, actorOrUserId, req = null) => {
+  const actorObj = typeof actorOrUserId === 'object' && actorOrUserId !== null ? actorOrUserId : null;
+  const companyId = actorObj?.companyId || null;
+  const userId = actorObj ? actorObj.id : actorOrUserId;
+
+  if (companyId) {
+    const announcement = await GymAnnouncement.findByPk(announcementId);
+    if (!announcement || Number(announcement.gymId) !== Number(companyId)) {
+      throw new ErrorHandler("Announcement not found or unauthorized", 404);
+    }
+    if (req && announcement.branchId) {
+      await authorizationService.assertBranchAccess(req, announcement.gymId, announcement.branchId);
+    }
+    await announcement.destroy();
+    return;
+  }
+
   const deletedCount = await gymRepo.deleteAnnouncement({
     id: announcementId,
     createdBy: userId

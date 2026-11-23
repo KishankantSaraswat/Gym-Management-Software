@@ -106,7 +106,7 @@ class RatingService {
       feedback: r.feedback,
       user: {
         name: r.user?.name || "Anonymous",
-        profile_picture: r.user?.profilePicture || null
+        profile_picture: r.user?.profile_picture || null
       },
       createdAt: r.createdAt
     }));

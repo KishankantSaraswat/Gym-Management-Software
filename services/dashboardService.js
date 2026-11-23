@@ -1,4 +1,6 @@
 import geolib from 'geolib';
+import { QueryTypes } from 'sequelize';
+import { sequelize } from '../database/db.js';
 import ErrorHandler from '../middlewares/errorMiddlewares.js';
 import * as dashboardRepo from '../repositories/dashboardRepository.js';
 
@@ -219,11 +221,11 @@ function calculateMemberGrowth(userPlans) {
   };
 }
 
-export const getGymDashboardStats = async (gymId) => {
+export const getGymDashboardStats = async (gymId, branchId = null) => {
   const gym = await dashboardRepo.getGymById(gymId);
   if (!gym) throw new ErrorHandler("Gym not found", 404);
 
-  const activeMembersCount = await dashboardRepo.getActiveMembersCount(gymId);
+  const activeMembersCount = await dashboardRepo.getActiveMembersCount(gymId, branchId);
   const allUsers = await dashboardRepo.getAllUsersWithLocation();
 
   const nearbyUsers = allUsers.filter(user => {
@@ -242,56 +244,65 @@ export const getGymDashboardStats = async (gymId) => {
   };
 };
 
-export const getRevenueAnalytics = async (gymId, ownerId) => {
+export const getRevenueAnalytics = async (gymId, ownerId, branchId = null) => {
   const gym = await dashboardRepo.getGymById(gymId, ownerId);
   if (!gym) throw new ErrorHandler("Gym not found or unauthorized", 404);
 
-  const cachedData = await dashboardRepo.getAnalyticsCache(gym.id, 'revenue');
-  const cutoffDate = new Date(Date.now() - 30 * 1000);
+  if (!branchId) {
+    const cachedData = await dashboardRepo.getAnalyticsCache(gym.id, 'revenue');
+    const cutoffDate = new Date(Date.now() - 30 * 1000);
 
-  if (cachedData?.updatedAt >= cutoffDate) {
-    return cachedData.data;
+    if (cachedData?.updatedAt >= cutoffDate) {
+      return cachedData.data;
+    }
   }
 
-  const allRecords = await dashboardRepo.getAllPlanRevenues(gym.id);
+  const allRecords = await dashboardRepo.getAllPlanRevenues(gym.id, branchId);
   const result = await processRevenueAnalytics(allRecords, gym.id);
 
-  await dashboardRepo.updateAnalyticsCache(gym.id, 'revenue', result);
+  if (!branchId) {
+    await dashboardRepo.updateAnalyticsCache(gym.id, 'revenue', result);
+  }
   return result;
 };
 
-export const getMemberAnalytics = async (gymId, ownerId) => {
+export const getMemberAnalytics = async (gymId, ownerId, branchId = null) => {
   const currentDate = new Date();
   const gym = await dashboardRepo.getGymById(gymId, ownerId);
   if (!gym) throw new ErrorHandler("Gym not found or unauthorized", 404);
 
-  const cachedData = await dashboardRepo.getAnalyticsCache(gym.id, 'members');
-  const cutoffDate = new Date(currentDate.getTime() - 30 * 1000); 
-
-  const activeUserPlans = await dashboardRepo.getActiveUserPlans(gym.id);
+  const activeUserPlans = await dashboardRepo.getActiveUserPlans(gym.id, branchId);
   const planDistribution = calculatePlanDistribution(activeUserPlans);
 
   const sevenDaysFromNow = new Date();
   sevenDaysFromNow.setDate(sevenDaysFromNow.getDate() + 7);
-  const expiringSoonCount = await dashboardRepo.getExpiringSoonCount(gym.id, currentDate, sevenDaysFromNow);
+  const expiringSoonCount = await dashboardRepo.getExpiringSoonCount(gym.id, currentDate, sevenDaysFromNow, branchId);
 
   let memberGrowth;
-  if (cachedData?.updatedAt >= cutoffDate) {
-    memberGrowth = cachedData.data.memberGrowth;
+  if (branchId) {
+    const branchUserPlans = await dashboardRepo.getNewUserPlans(gym.id, null, branchId);
+    memberGrowth = calculateMemberGrowth(branchUserPlans);
   } else {
-    const minPurchaseDate = cachedData?.updatedAt || null;
-    const newUserPlans = await dashboardRepo.getNewUserPlans(gym.id, minPurchaseDate);
-    const allUserPlans = cachedData
-      ? [...cachedData.data.allUserPlans, ...newUserPlans]
-      : newUserPlans;
+    const cachedData = await dashboardRepo.getAnalyticsCache(gym.id, 'members');
+    const cutoffDate = new Date(currentDate.getTime() - 30 * 1000);
 
-    memberGrowth = calculateMemberGrowth(allUserPlans);
+    if (cachedData?.updatedAt >= cutoffDate) {
+      memberGrowth = cachedData.data.memberGrowth;
+    } else {
+      const minPurchaseDate = cachedData?.updatedAt || null;
+      const newUserPlans = await dashboardRepo.getNewUserPlans(gym.id, minPurchaseDate);
+      const allUserPlans = cachedData
+        ? [...cachedData.data.allUserPlans, ...newUserPlans]
+        : newUserPlans;
 
-    await dashboardRepo.updateAnalyticsCache(gym.id, 'members', {
-      planDistribution,
-      memberGrowth,
-      allUserPlans
-    });
+      memberGrowth = calculateMemberGrowth(allUserPlans);
+
+      await dashboardRepo.updateAnalyticsCache(gym.id, 'members', {
+        planDistribution,
+        memberGrowth,
+        allUserPlans
+      });
+    }
   }
 
   return {
@@ -301,11 +312,11 @@ export const getMemberAnalytics = async (gymId, ownerId) => {
   };
 };
 
-export const getActiveMemberDetails = async (gymId, type) => {
+export const getActiveMemberDetails = async (gymId, type, branchId = null) => {
   const sevenDaysFromNow = new Date();
   sevenDaysFromNow.setDate(sevenDaysFromNow.getDate() + 7);
 
-  const userPlans = await dashboardRepo.getUserPlansList(gymId, type, sevenDaysFromNow);
+  const userPlans = await dashboardRepo.getUserPlansList(gymId, type, sevenDaysFromNow, branchId);
 
   return userPlans.map(plan => {
     if (!plan.user) return null;
@@ -341,24 +352,16 @@ export const getSingleMemberDetails = async (planId) => {
     throw new ErrorHandler("Member plan not found", 404);
   }
 
-  const stats = await dashboardRepo.getGymDailyStats(userPlan.gymId);
+  const attendances = await dashboardRepo.getMemberAttendances(userPlan.gymId, userPlan.userId);
 
   let totalDurationMinutes = 0;
-  stats.forEach(dayStat => {
-    if (!dayStat.register || !Array.isArray(dayStat.register)) return;
-    const userEntries = dayStat.register.filter(r => r.userId?.toString() === userPlan.userId.toString());
-
-    userEntries.forEach(userEntry => {
-      if (userEntry.checkInTime) {
-        const endTime = userEntry.checkOutTimeReal || userEntry.checkOutTimeCalc;
-        if (endTime) {
-          const durationMs = new Date(endTime) - new Date(userEntry.checkInTime);
-          if (durationMs > 0) {
-            totalDurationMinutes += Math.floor(durationMs / (1000 * 60));
-          }
-        }
+  attendances.forEach(att => {
+    if (att.checkInAt && att.checkOutAt) {
+      const durationMs = new Date(att.checkOutAt) - new Date(att.checkInAt);
+      if (durationMs > 0) {
+        totalDurationMinutes += Math.floor(durationMs / (1000 * 60));
       }
-    });
+    }
   });
 
   const durationHours = (totalDurationMinutes / 60).toFixed(1);
@@ -386,6 +389,595 @@ export const getSingleMemberDetails = async (planId) => {
 
     workoutDurationHours: durationHours,
     refundHistory: userPlan.metadata?.refundHistory || []
+  };
+};
+
+const computeDeltaPct = (currentVal, previousVal) => {
+  const cur = Number(currentVal || 0);
+  const prev = Number(previousVal || 0);
+  if (prev > 0) return Math.round(((cur - prev) / prev) * 100);
+  if (cur > 0) return 100;
+  return null;
+};
+
+const normalizeSparkline = (values = []) => {
+  const nums = values.map((v) => Math.max(0, Number(v || 0)));
+  const max = Math.max(...nums, 0);
+  if (max === 0) return nums.map(() => 12);
+  return nums.map((v) => Math.max(12, Math.round((v / max) * 100)));
+};
+
+export const getGymDashboardOverview = async (
+  gymId,
+  { branchId = null, timeframe = 'week', method = 'all' } = {}
+) => {
+  const numericGymId = Number(gymId);
+  const numericBranchId =
+    branchId && !Number.isNaN(Number(branchId)) ? Number(branchId) : null;
+
+  const gym = await dashboardRepo.getGymById(numericGymId);
+  if (!gym) throw new ErrorHandler('Gym not found', 404);
+
+  const normalizedTimeframe = ['week', 'month', '3months'].includes(timeframe)
+    ? timeframe
+    : 'week';
+  const normalizedMethod = ['all', 'qr', 'manual'].includes(method)
+    ? method
+    : 'all';
+
+  const branchClause = numericBranchId ? ' AND branch_id = :branchId' : '';
+  const branchClauseAlias = (alias) =>
+    numericBranchId ? ` AND ${alias}.branch_id = :branchId` : '';
+
+  const methodClause =
+    normalizedMethod === 'qr'
+      ? ` AND LOWER(COALESCE(attendance_method, '')) = 'qr'`
+      : normalizedMethod === 'manual'
+        ? ` AND LOWER(COALESCE(attendance_method, '')) != 'qr'`
+        : '';
+
+  const baseParams = numericBranchId
+    ? { gymId: numericGymId, branchId: numericBranchId }
+    : { gymId: numericGymId };
+
+  // Build attendance window SQL based on timeframe
+  let seriesSql = '';
+  let windowCompareSql = '';
+  let comparisonLabel = 'vs prev week';
+  let elapsedDaysInPeriod = 7;
+
+  if (normalizedTimeframe === 'month') {
+    comparisonLabel = 'vs last month';
+    seriesSql = `
+      WITH ist_now AS (
+        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
+      ),
+      month_bounds AS (
+        SELECT
+          DATE_TRUNC('month', today)::date AS m_start,
+          (DATE_TRUNC('month', today) + INTERVAL '1 month - 1 day')::date AS m_end,
+          today
+        FROM ist_now
+      ),
+      buckets AS (
+        SELECT
+          1 AS idx,
+          'Week 1' AS day_label,
+          TO_CHAR(m_start, 'DD') || '-' || TO_CHAR(LEAST(m_start + 6, m_end), 'DD Mon') AS date_label,
+          m_start AS w_start,
+          LEAST(m_start + 6, m_end) AS w_end,
+          (today BETWEEN m_start AND LEAST(m_start + 6, m_end)) AS is_today
+        FROM month_bounds
+        UNION ALL
+        SELECT
+          2,
+          'Week 2',
+          TO_CHAR(m_start + 7, 'DD') || '-' || TO_CHAR(LEAST(m_start + 13, m_end), 'DD Mon'),
+          m_start + 7,
+          LEAST(m_start + 13, m_end),
+          (today BETWEEN m_start + 7 AND LEAST(m_start + 13, m_end))
+        FROM month_bounds
+        UNION ALL
+        SELECT
+          3,
+          'Week 3',
+          TO_CHAR(m_start + 14, 'DD') || '-' || TO_CHAR(LEAST(m_start + 20, m_end), 'DD Mon'),
+          m_start + 14,
+          LEAST(m_start + 20, m_end),
+          (today BETWEEN m_start + 14 AND LEAST(m_start + 20, m_end))
+        FROM month_bounds
+        UNION ALL
+        SELECT
+          4,
+          'Week 4+',
+          TO_CHAR(m_start + 21, 'DD') || '-' || TO_CHAR(m_end, 'DD Mon'),
+          m_start + 21,
+          m_end,
+          (today >= m_start + 21)
+        FROM month_bounds
+      )
+      SELECT
+        b.day_label,
+        b.date_label,
+        TO_CHAR(b.w_start, 'YYYY-MM-DD') AS iso_date,
+        b.is_today,
+        COUNT(ma.id)::int AS checkins,
+        COUNT(DISTINCT ma.user_id)::int AS unique_members
+      FROM buckets b
+      LEFT JOIN member_attendance ma
+        ON ma.client_id = :gymId
+        ${branchClauseAlias('ma')}
+        ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')}
+        AND ma.attendance_date BETWEEN b.w_start AND b.w_end
+      GROUP BY b.idx, b.day_label, b.date_label, b.w_start, b.is_today
+      ORDER BY b.idx ASC
+    `;
+    windowCompareSql = `
+      WITH ist_now AS (
+        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
+      ),
+      bounds AS (
+        SELECT
+          DATE_TRUNC('month', today)::date AS cur_start,
+          today AS cur_end,
+          (DATE_TRUNC('month', today) - INTERVAL '1 month')::date AS prev_start,
+          (DATE_TRUNC('month', today) - INTERVAL '1 day')::date AS prev_end,
+          EXTRACT(DAY FROM today)::int AS cur_days,
+          EXTRACT(DAY FROM (DATE_TRUNC('month', today) - INTERVAL '1 day'))::int AS prev_days
+        FROM ist_now
+      )
+      SELECT
+        (SELECT COUNT(*)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.cur_start AND b.cur_end) AS cur_checkins,
+        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.cur_start AND b.cur_end) AS cur_unique,
+        (SELECT COUNT(*)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.prev_start AND b.prev_end) AS prev_checkins,
+        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.prev_start AND b.prev_end) AS prev_unique,
+        (SELECT cur_days FROM bounds) AS cur_days,
+        (SELECT prev_days FROM bounds) AS prev_days
+    `;
+  } else if (normalizedTimeframe === '3months') {
+    comparisonLabel = 'vs prev 3 mos';
+    seriesSql = `
+      WITH ist_now AS (
+        SELECT DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS cur_month
+      )
+      SELECT
+        TO_CHAR(m.m_start, 'Mon') AS day_label,
+        TO_CHAR(m.m_start, 'Mon YYYY') AS date_label,
+        TO_CHAR(m.m_start, 'YYYY-MM-DD') AS iso_date,
+        (m.m_start = (SELECT cur_month FROM ist_now)) AS is_today,
+        COUNT(ma.id)::int AS checkins,
+        COUNT(DISTINCT ma.user_id)::int AS unique_members
+      FROM generate_series(
+        (SELECT cur_month - INTERVAL '2 months' FROM ist_now),
+        (SELECT cur_month FROM ist_now),
+        INTERVAL '1 month'
+      ) AS m(m_start)
+      LEFT JOIN member_attendance ma
+        ON ma.client_id = :gymId
+        ${branchClauseAlias('ma')}
+        ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')}
+        AND DATE_TRUNC('month', ma.attendance_date) = m.m_start
+      GROUP BY m.m_start
+      ORDER BY m.m_start ASC
+    `;
+    windowCompareSql = `
+      WITH ist_now AS (
+        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
+      ),
+      bounds AS (
+        SELECT
+          (DATE_TRUNC('month', today) - INTERVAL '2 months')::date AS cur_start,
+          today AS cur_end,
+          (DATE_TRUNC('month', today) - INTERVAL '5 months')::date AS prev_start,
+          (DATE_TRUNC('month', today) - INTERVAL '2 months' - INTERVAL '1 day')::date AS prev_end
+        FROM ist_now
+      )
+      SELECT
+        (SELECT COUNT(*)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.cur_start AND b.cur_end) AS cur_checkins,
+        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.cur_start AND b.cur_end) AS cur_unique,
+        (SELECT COUNT(*)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.prev_start AND b.prev_end) AS prev_checkins,
+        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.prev_start AND b.prev_end) AS prev_unique,
+        (SELECT GREATEST(1, (cur_end - cur_start + 1))::int FROM bounds) AS cur_days,
+        (SELECT GREATEST(1, (prev_end - prev_start + 1))::int FROM bounds) AS prev_days
+    `;
+  } else {
+    comparisonLabel = 'vs prev 7 days';
+    elapsedDaysInPeriod = 7;
+    seriesSql = `
+      WITH ist_now AS (
+        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
+      )
+      SELECT
+        TO_CHAR(d.day_date, 'Dy') AS day_label,
+        TO_CHAR(d.day_date, 'DD Mon') AS date_label,
+        TO_CHAR(d.day_date, 'YYYY-MM-DD') AS iso_date,
+        (d.day_date = (SELECT today FROM ist_now)) AS is_today,
+        COUNT(ma.id)::int AS checkins,
+        COUNT(DISTINCT ma.user_id)::int AS unique_members
+      FROM generate_series(
+        (SELECT today - 6 FROM ist_now),
+        (SELECT today FROM ist_now),
+        INTERVAL '1 day'
+      ) AS d(day_date)
+      LEFT JOIN member_attendance ma
+        ON ma.client_id = :gymId
+        ${branchClauseAlias('ma')}
+        ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')}
+        AND ma.attendance_date = d.day_date::date
+      GROUP BY d.day_date
+      ORDER BY d.day_date ASC
+    `;
+    windowCompareSql = `
+      WITH ist_now AS (
+        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
+      )
+      SELECT
+        (SELECT COUNT(*)::int FROM member_attendance ma, ist_now WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN ist_now.today - 6 AND ist_now.today) AS cur_checkins,
+        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, ist_now WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN ist_now.today - 6 AND ist_now.today) AS cur_unique,
+        (SELECT COUNT(*)::int FROM member_attendance ma, ist_now WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN ist_now.today - 13 AND ist_now.today - 7) AS prev_checkins,
+        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, ist_now WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN ist_now.today - 13 AND ist_now.today - 7) AS prev_unique,
+        7 AS cur_days,
+        7 AS prev_days
+    `;
+  }
+
+  const [
+    branchAggregateRows,
+    selectedBranchRows,
+    memberKpiRows,
+    memberSparkRows,
+    receiptRevenueRows,
+    receiptSparkRows,
+    planRevenueFallbackRows,
+    membershipBreakdownRows,
+    todayAttendanceRows,
+    attendanceSeriesRows,
+    attendanceCompareRows,
+    recentCheckinsRows,
+    recentPaymentsRows,
+    recentEnrollmentsRows,
+    upcomingRenewalsRows
+  ] = await Promise.all([
+    sequelize.query(
+      `SELECT COUNT(*)::int AS branch_count, COALESCE(SUM(capacity), 0)::int AS total_capacity
+       FROM gym_branch_master
+       WHERE company_id = :gymId AND status = 'active'`,
+      { replacements: { gymId: numericGymId }, type: QueryTypes.SELECT }
+    ),
+    numericBranchId
+      ? sequelize.query(
+          `SELECT id, branch_name, city, address, capacity, status, is_main_branch
+           FROM gym_branch_master
+           WHERE id = :branchId`,
+          { replacements: { branchId: numericBranchId }, type: QueryTypes.SELECT }
+        )
+      : Promise.resolve([]),
+    sequelize.query(
+      `SELECT
+         COUNT(DISTINCT user_id)::int AS total_members,
+         COUNT(DISTINCT CASE WHEN LOWER(COALESCE(status::text, 'active')) = 'active' THEN user_id END)::int AS active_members,
+         COUNT(DISTINCT CASE WHEN DATE_TRUNC('month', created_at AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') THEN user_id END)::int AS new_this_month,
+         COUNT(DISTINCT CASE WHEN DATE_TRUNC('month', created_at AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '1 month' THEN user_id END)::int AS new_last_month
+       FROM gym_user
+       WHERE gym_id = :gymId ${branchClause}`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT COUNT(DISTINCT gu.user_id)::int AS cnt
+       FROM generate_series(
+         DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '4 months',
+         DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'),
+         INTERVAL '1 month'
+       ) AS m(m_start)
+       LEFT JOIN gym_user gu
+         ON gu.gym_id = :gymId ${branchClauseAlias('gu')}
+         AND DATE_TRUNC('month', gu.created_at AT TIME ZONE 'Asia/Kolkata') = m.m_start
+       GROUP BY m.m_start
+       ORDER BY m.m_start ASC`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         COUNT(*)::int AS total_receipts,
+         COALESCE(SUM(amount), 0)::float AS total_revenue,
+         COALESCE(SUM(CASE WHEN DATE_TRUNC('month', paid_at AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') THEN amount ELSE 0 END), 0)::float AS this_month_revenue,
+         COALESCE(SUM(CASE WHEN DATE_TRUNC('month', paid_at AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '1 month' THEN amount ELSE 0 END), 0)::float AS last_month_revenue
+       FROM payment_receipts
+       WHERE gym_id = :gymId AND UPPER(COALESCE(status, '')) = 'CONFIRMED' ${branchClause}`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT COALESCE(SUM(pr.amount), 0)::float AS amt
+       FROM generate_series(
+         DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '4 months',
+         DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'),
+         INTERVAL '1 month'
+       ) AS m(m_start)
+       LEFT JOIN payment_receipts pr
+         ON pr.gym_id = :gymId
+         AND UPPER(COALESCE(pr.status, '')) = 'CONFIRMED'
+         ${branchClauseAlias('pr')}
+         AND DATE_TRUNC('month', pr.paid_at AT TIME ZONE 'Asia/Kolkata') = m.m_start
+       GROUP BY m.m_start
+       ORDER BY m.m_start ASC`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         COALESCE(SUM(CASE WHEN DATE_TRUNC('month', gpr.date AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') THEN gpr.revenue + COALESCE(gpr.commission, 0) ELSE 0 END), 0)::float AS this_month_revenue,
+         COALESCE(SUM(CASE WHEN DATE_TRUNC('month', gpr.date AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '1 month' THEN gpr.revenue + COALESCE(gpr.commission, 0) ELSE 0 END), 0)::float AS last_month_revenue
+       FROM gym_plan_revenues gpr
+       ${numericBranchId ? 'INNER JOIN plans p ON p.id = gpr."planId" AND p.branch_id = :branchId' : ''}
+       WHERE gpr."gymId" = :gymId`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         COUNT(*)::int AS total_plans,
+         COUNT(CASE WHEN "isExpired" = false AND ("maxExpiryDate" IS NULL OR "maxExpiryDate" >= CURRENT_TIMESTAMP) THEN 1 END)::int AS active_memberships,
+         COUNT(CASE WHEN "isExpired" = false AND ("maxExpiryDate" IS NULL OR "maxExpiryDate" > CURRENT_TIMESTAMP + INTERVAL '7 days') THEN 1 END)::int AS active_healthy,
+         COUNT(CASE WHEN "isExpired" = false AND "maxExpiryDate" >= CURRENT_TIMESTAMP AND "maxExpiryDate" <= CURRENT_TIMESTAMP + INTERVAL '7 days' THEN 1 END)::int AS expiring_soon,
+         COUNT(CASE WHEN "isExpired" = true OR ("maxExpiryDate" IS NOT NULL AND "maxExpiryDate" < CURRENT_TIMESTAMP) THEN 1 END)::int AS expired_count
+       FROM user_plans
+       WHERE "gymId" = :gymId ${branchClause}`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         COUNT(*)::int AS today_checkins,
+         COUNT(DISTINCT user_id)::int AS today_unique,
+         MAX(check_in_at) AS last_checkin_at
+       FROM member_attendance
+       WHERE client_id = :gymId
+         AND attendance_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
+         ${branchClause}`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(seriesSql, { replacements: baseParams, type: QueryTypes.SELECT }),
+    sequelize.query(windowCompareSql, { replacements: baseParams, type: QueryTypes.SELECT }),
+    sequelize.query(
+      `SELECT
+         ma.id,
+         u.name AS member_name,
+         ma.attendance_method AS method,
+         COALESCE(ma.check_in_at, ma.created_at) AS event_at,
+         (ma.attendance_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date) AS is_today
+       FROM member_attendance ma
+       LEFT JOIN users u ON u.id = ma.user_id
+       WHERE ma.client_id = :gymId ${branchClauseAlias('ma')}
+       ORDER BY COALESCE(ma.check_in_at, ma.created_at) DESC
+       LIMIT 6`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         pr.id,
+         pr.amount::float AS amount,
+         pr.payment_mode AS payment_mode,
+         u.name AS member_name,
+         pr.paid_at AS event_at,
+         ((pr.paid_at AT TIME ZONE 'Asia/Kolkata')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date) AS is_today
+       FROM payment_receipts pr
+       LEFT JOIN users u ON u.id = pr.member_id
+       WHERE pr.gym_id = :gymId
+         AND UPPER(COALESCE(pr.status, '')) = 'CONFIRMED'
+         ${branchClauseAlias('pr')}
+       ORDER BY pr.paid_at DESC
+       LIMIT 6`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         up.id,
+         u.name AS member_name,
+         p.name AS plan_name,
+         up."purchaseDate" AS event_at,
+         ((up."purchaseDate" AT TIME ZONE 'Asia/Kolkata')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date) AS is_today
+       FROM user_plans up
+       LEFT JOIN users u ON u.id = up."userId"
+       LEFT JOIN plans p ON p.id = up."planId"
+       WHERE up."gymId" = :gymId ${branchClauseAlias('up')}
+       ORDER BY up."purchaseDate" DESC
+       LIMIT 6`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         up.id,
+         up."userId" AS "userId",
+         u.name AS "memberName",
+         u.email AS "memberEmail",
+         u.phone AS "memberPhone",
+         COALESCE(p.name, 'Membership Plan') AS "planName",
+         up."maxExpiryDate" AS "expiryDate",
+         GREATEST(0, CEIL(EXTRACT(EPOCH FROM (up."maxExpiryDate" - CURRENT_TIMESTAMP)) / 86400.0))::int AS "daysLeft"
+       FROM user_plans up
+       INNER JOIN users u ON u.id = up."userId"
+       LEFT JOIN plans p ON p.id = up."planId"
+       WHERE up."gymId" = :gymId
+         AND up."isExpired" = false
+         AND up."maxExpiryDate" IS NOT NULL
+         AND up."maxExpiryDate" >= CURRENT_TIMESTAMP
+         ${branchClauseAlias('up')}
+       ORDER BY up."maxExpiryDate" ASC
+       LIMIT 5`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    )
+  ]);
+
+  const branchAgg = branchAggregateRows[0] || { branch_count: 0, total_capacity: 0 };
+  const selectedBranch = selectedBranchRows[0] || null;
+  const locationLabel = selectedBranch
+    ? [selectedBranch.city, selectedBranch.address].filter(Boolean).join(', ') || selectedBranch.branch_name
+    : gym.address || (branchAgg.branch_count > 0 ? `${branchAgg.branch_count} Active Branch${branchAgg.branch_count === 1 ? '' : 'es'}` : '');
+
+  const branchCapacity = selectedBranch
+    ? Number(selectedBranch.capacity || 0)
+    : Number(branchAgg.total_capacity || gym.capacity || 0);
+
+  const memberRow = memberKpiRows[0] || {};
+  const totalMembers = Number(memberRow.total_members || 0);
+  const activeMembers = Number(memberRow.active_members || 0);
+  const newThisMonth = Number(memberRow.new_this_month || 0);
+  const newLastMonth = Number(memberRow.new_last_month || 0);
+
+  const receiptRow = receiptRevenueRows[0] || {};
+  const useReceiptRevenue = Number(receiptRow.total_receipts || 0) > 0;
+  const fallbackRevRow = planRevenueFallbackRows[0] || {};
+  const monthlyRevenue = useReceiptRevenue
+    ? Number(receiptRow.this_month_revenue || 0)
+    : Number(fallbackRevRow.this_month_revenue || 0);
+  const lastMonthRevenue = useReceiptRevenue
+    ? Number(receiptRow.last_month_revenue || 0)
+    : Number(fallbackRevRow.last_month_revenue || 0);
+
+  const membershipRow = membershipBreakdownRows[0] || {};
+  const activeMemberships = Number(membershipRow.active_memberships || 0);
+  const activeHealthy = Number(membershipRow.active_healthy || 0);
+  const expiringSoon = Number(membershipRow.expiring_soon || 0);
+  const expiredCount = Number(membershipRow.expired_count || 0);
+  const totalOverviewPlans = activeHealthy + expiringSoon + expiredCount;
+
+  let activePct = 0;
+  let expiringPct = 0;
+  let expiredPct = 0;
+  if (totalOverviewPlans > 0) {
+    activePct = Math.round((activeHealthy / totalOverviewPlans) * 100);
+    expiringPct = Math.round((expiringSoon / totalOverviewPlans) * 100);
+    expiredPct = Math.max(0, 100 - activePct - expiringPct);
+  }
+
+  const membershipPercentage =
+    totalMembers > 0 ? Math.min(100, Math.round((activeMemberships / totalMembers) * 100)) : 0;
+
+  const todayAttRow = todayAttendanceRows[0] || {};
+  const todayCheckins = Number(todayAttRow.today_checkins || 0);
+
+  const maxBucketVal = Math.max(
+    ...attendanceSeriesRows.map((r) => Number(r.checkins || 0)),
+    0
+  );
+  const series = attendanceSeriesRows.map((r) => {
+    const checkins = Number(r.checkins || 0);
+    return {
+      day: String(r.day_label || '').trim(),
+      date: r.date_label,
+      isoDate: r.iso_date,
+      checkins,
+      unique: Number(r.unique_members || 0),
+      isToday: Boolean(r.is_today),
+      isPeak: maxBucketVal > 0 && checkins === maxBucketVal
+    };
+  });
+
+  const cmp = attendanceCompareRows[0] || {};
+  const totalCheckins = Number(cmp.cur_checkins || 0);
+  const uniqueMembers = Number(cmp.cur_unique || 0);
+  const curDays = Math.max(1, Number(cmp.cur_days || elapsedDaysInPeriod));
+  const prevDays = Math.max(1, Number(cmp.prev_days || curDays));
+  const rawAvg = totalCheckins / curDays;
+  const avgPerDay =
+    totalCheckins === 0
+      ? 0
+      : rawAvg < 1
+        ? Number(rawAvg.toFixed(2))
+        : Number(rawAvg.toFixed(1));
+  const prevAvgPerDay = Number(cmp.prev_checkins || 0) / prevDays;
+
+  const mergedActivities = [
+    ...recentCheckinsRows.map((r) => ({
+      id: `checkin-${r.id}`,
+      type: 'checkin',
+      title: 'Member checked in',
+      subtitle: `${r.member_name || 'Member'}${r.method ? ` (${String(r.method).toUpperCase()})` : ''}`,
+      timestamp: r.event_at,
+      isToday: Boolean(r.is_today)
+    })),
+    ...recentPaymentsRows.map((r) => ({
+      id: `payment-${r.id}`,
+      type: 'payment',
+      title: 'Payment received',
+      subtitle: `₹${Number(r.amount || 0).toLocaleString('en-IN')} • ${r.member_name || 'Member'}${r.payment_mode ? ` (${r.payment_mode})` : ''}`,
+      timestamp: r.event_at,
+      isToday: Boolean(r.is_today)
+    })),
+    ...recentEnrollmentsRows.map((r) => ({
+      id: `enroll-${r.id}`,
+      type: 'enrollment',
+      title: 'Plan enrollment',
+      subtitle: `${r.member_name || 'Member'} — ${r.plan_name || 'Membership Plan'}`,
+      timestamp: r.event_at,
+      isToday: Boolean(r.is_today)
+    }))
+  ]
+    .filter((ev) => ev.timestamp)
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+
+  const todayEvents = mergedActivities.filter((e) => e.isToday);
+
+  return {
+    context: {
+      gymId: numericGymId,
+      branchId: numericBranchId,
+      locationLabel,
+      branchCount: Number(branchAgg.branch_count || 0),
+      branchCapacity
+    },
+    kpis: {
+      activeMembers,
+      totalMembers,
+      newMembersThisMonth: newThisMonth,
+      newMembersLastMonth: newLastMonth,
+      activeMemberGrowth: computeDeltaPct(newThisMonth, newLastMonth),
+      monthlyRevenue,
+      lastMonthRevenue,
+      revenueGrowth: computeDeltaPct(monthlyRevenue, lastMonthRevenue),
+      activeMemberships,
+      membershipPercentage,
+      todayCheckins,
+      todayUnique: Number(todayAttRow.today_unique || 0),
+      lastCheckinAt: todayAttRow.last_checkin_at || null,
+      activeHealthy,
+      expiringSoon,
+      expiredCount,
+      totalOverviewPlans,
+      activePct,
+      expiringPct,
+      expiredPct,
+      sparklines: {
+        members: normalizeSparkline(memberSparkRows.map((r) => r.cnt)),
+        revenue: normalizeSparkline(receiptSparkRows.map((r) => r.amt))
+      }
+    },
+    attendance: {
+      timeframe: normalizedTimeframe,
+      method: normalizedMethod,
+      series,
+      summary: {
+        totalCheckins,
+        uniqueMembers,
+        avgPerDay,
+        checkinsDeltaPct: computeDeltaPct(totalCheckins, cmp.prev_checkins),
+        avgDeltaPct: computeDeltaPct(avgPerDay, prevAvgPerDay),
+        uniqueDeltaPct: computeDeltaPct(uniqueMembers, cmp.prev_unique),
+        comparisonLabel
+      }
+    },
+    activities: {
+      scope: todayEvents.length > 0 ? 'today' : 'recent',
+      todayCount: todayEvents.length,
+      items: (todayEvents.length > 0 ? todayEvents : mergedActivities).slice(0, 5)
+    },
+    upcomingRenewals: upcomingRenewalsRows.map((r) => ({
+      id: r.id,
+      userId: r.userId,
+      memberName: r.memberName || 'Member',
+      memberEmail: r.memberEmail || '',
+      memberPhone: r.memberPhone || '',
+      planName: r.planName || 'Membership Plan',
+      expiryDate: r.expiryDate,
+      daysLeft: Number(r.daysLeft || 0)
+    }))
   };
 };
 

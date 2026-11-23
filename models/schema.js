@@ -36,8 +36,12 @@ const User = sequelize.define('User', {
   resetPasswordOTPExpire: { type: DataTypes.DATE },
   resetPasswordSessionId: { type: DataTypes.STRING },
   resetPasswordSessionExpire: { type: DataTypes.DATE },
+  loginOTP: { type: DataTypes.INTEGER },
+  loginOTPExpire: { type: DataTypes.DATE },
   isDeleted: { type: DataTypes.BOOLEAN, defaultValue: false },
-  fcmToken: { type: DataTypes.STRING }
+  fcmToken: { type: DataTypes.STRING },
+  themeColor: { type: DataTypes.STRING(30), defaultValue: 'base', field: 'theme_color' },
+  themeMode: { type: DataTypes.STRING(20), defaultValue: 'dark', field: 'theme_mode' }
 }, { tableName: 'users', timestamps: true });
 
 User.prototype.generateVerificationCode = function () {
@@ -69,6 +73,11 @@ User.prototype.comparePassword = async function (password) {
 };
 
 Object.defineProperty(User.prototype, '_id', { get() { return this.id; } });
+Object.defineProperty(User.prototype, 'photo', {
+  get() {
+    return this.profile_picture?.url || this.profile_picture || null;
+  }
+});
 Object.defineProperty(User.prototype, 'location', {
   get() {
     return {
@@ -145,6 +154,19 @@ Object.defineProperty(Gym.prototype, 'location', {
       pincode: this.pincode,
       coordinates: [this.longitude || 0, this.latitude || 0]
     };
+  },
+  set(val) {
+    if (!val) return;
+    if (typeof val === 'string') {
+      this.address = val;
+    } else if (typeof val === 'object') {
+      if (val.address !== undefined) this.address = val.address;
+      if (val.pincode !== undefined) this.pincode = val.pincode;
+      if (Array.isArray(val.coordinates) && val.coordinates.length >= 2) {
+        this.longitude = val.coordinates[0];
+        this.latitude = val.coordinates[1];
+      }
+    }
   }
 });
 Gym.findById = (id) => (!id ? Promise.resolve(null) : Gym.findByPk(id));
@@ -199,6 +221,7 @@ GymMedia.findById = (id) => GymMedia.findByPk(id);
 const Plan = sequelize.define('Plan', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   gymId: { type: DataTypes.INTEGER, allowNull: false },
+  branchId: { type: DataTypes.INTEGER, allowNull: true, field: 'branch_id' },
   name: { type: DataTypes.STRING, allowNull: false },
   validity: { type: DataTypes.INTEGER, allowNull: false },
   price: { type: DataTypes.FLOAT, allowNull: false },
@@ -237,35 +260,92 @@ Object.defineProperty(GymPlanRevenue.prototype, '_id', { get() { return this.id;
 Object.defineProperty(AnalyticsCache.prototype, '_id', { get() { return this.id; } });
 
 
-// 7. User Gym Log
-const UserGymLog = sequelize.define('UserGymLog', {
+// 7. Member Attendance
+const MemberAttendance = sequelize.define('MemberAttendance', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-  userId: { type: DataTypes.INTEGER, allowNull: false },
-  startingDate: { type: DataTypes.DATE, allowNull: false },
-  dateArray: { type: DataTypes.JSONB, defaultValue: Array(300).fill(-1) },
-  currentStreak: { type: DataTypes.INTEGER, defaultValue: 0 },
-  currentWeekStreak: { type: DataTypes.INTEGER, defaultValue: 0 },
-  thisWeekStreak: { type: DataTypes.INTEGER, defaultValue: 0 },
-  previousLogId: { type: DataTypes.INTEGER }
-}, { tableName: 'user_gym_logs', timestamps: true });
+  clientId: { type: DataTypes.INTEGER, allowNull: false, field: 'client_id' },
+  branchId: { type: DataTypes.INTEGER, allowNull: true, field: 'branch_id' },
+  userId: { type: DataTypes.INTEGER, allowNull: false, field: 'user_id' },
+  attendanceDate: { type: DataTypes.DATEONLY, allowNull: false, field: 'attendance_date' },
+  checkInAt: { type: DataTypes.DATE, field: 'check_in_at' },
+  checkOutAt: { type: DataTypes.DATE, field: 'check_out_at' },
+  attendanceMethod: { type: DataTypes.STRING(50), defaultValue: 'manual', field: 'attendance_method' },
+  attendanceStatus: { type: DataTypes.STRING(50), defaultValue: 'present', field: 'attendance_status' },
+  markedBy: { type: DataTypes.INTEGER, allowNull: true, field: 'marked_by' },
+  remarks: { type: DataTypes.TEXT }
+}, {
+  tableName: 'member_attendance',
+  timestamps: true,
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+  indexes: [
+    {
+      unique: true,
+      fields: ['client_id', 'user_id', 'attendance_date']
+    }
+  ]
+});
 
-Object.defineProperty(UserGymLog.prototype, '_id', { get() { return this.id; } });
-UserGymLog.findById = (id) => UserGymLog.findByPk(id);
+Object.defineProperty(MemberAttendance.prototype, '_id', { get() { return this.id; } });
+MemberAttendance.findById = (id) => MemberAttendance.findByPk(id);
 
 
-// 8. Gym Daily Stats
-const GymDailyStats = sequelize.define('GymDailyStats', {
-  id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-  gymId: { type: DataTypes.INTEGER, allowNull: false },
-  date: { type: DataTypes.DATE, allowNull: false },
-  totalUsersToday: { type: DataTypes.INTEGER, defaultValue: 0 },
-  activeUsers: { type: DataTypes.INTEGER, defaultValue: 0 },
-  register: { type: DataTypes.JSONB, defaultValue: [] },
-  capacity: { type: DataTypes.INTEGER, defaultValue: 0 }
-}, { tableName: 'gym_daily_stats', timestamps: true });
+// 8. Attendance Settings & History
+const AttendanceSettings = sequelize.define('AttendanceSettings', {
+  id: { type: DataTypes.BIGINT, autoIncrement: true, primaryKey: true },
+  gymId: { type: DataTypes.BIGINT, allowNull: false, field: 'gym_id' },
+  branchId: { type: DataTypes.INTEGER, allowNull: true, field: 'branch_id' },
+  timezone: { type: DataTypes.STRING(60), allowNull: false, defaultValue: 'Asia/Kolkata' },
+  openingTime: { type: DataTypes.TIME, allowNull: false, defaultValue: '06:00', field: 'opening_time' },
+  closingTime: { type: DataTypes.TIME, allowNull: false, defaultValue: '23:00', field: 'closing_time' },
+  restrictCheckinToWorkingHours: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'restrict_checkin_to_working_hours' },
+  qrEnabled: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true, field: 'qr_enabled' },
+  qrValidScope: { type: DataTypes.STRING(50), allowNull: false, defaultValue: 'this_branch', field: 'qr_valid_scope' },
+  qrSecretKey: { type: DataTypes.STRING(100), allowNull: true, field: 'qr_secret_key' },
+  preventMultipleOpenSessions: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true, field: 'prevent_multiple_open_sessions' },
+  autoCheckOut: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'auto_check_out' },
+  autoCheckOutHours: { type: DataTypes.FLOAT, allowNull: false, defaultValue: 2, field: 'auto_check_out_hours' },
+  showSuccessMessage: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true, field: 'show_success_message' },
+  defaultAttendanceMethod: { type: DataTypes.STRING(50), allowNull: false, defaultValue: 'Manual', field: 'default_attendance_method' },
+  defaultAttendanceStatus: { type: DataTypes.STRING(50), allowNull: false, defaultValue: 'present', field: 'default_attendance_status' },
+  requireActiveMembership: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true, field: 'require_active_membership' },
+  lateAfterMinutes: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 15, field: 'late_after_minutes' },
+  allowManualPastDate: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'allow_manual_past_date' },
+  maxManualBackdateDays: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, field: 'max_manual_backdate_days' },
+  requireManualRemarks: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'require_manual_remarks' },
+  notifyMemberOnCheckin: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true, field: 'notify_member_on_checkin' },
+  sendDailySummary: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'send_daily_summary' },
+  notifyAdminOnException: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true, field: 'notify_admin_on_exception' },
+  updatedBy: { type: DataTypes.BIGINT, field: 'updated_by' }
+}, {
+  tableName: 'attendance_settings',
+  timestamps: true,
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+  indexes: [
+    {
+      unique: true,
+      name: 'uq_attendance_settings_gym_branch',
+      fields: ['gym_id', 'branch_id']
+    }
+  ]
+});
 
-Object.defineProperty(GymDailyStats.prototype, '_id', { get() { return this.id; } });
-GymDailyStats.findById = (id) => GymDailyStats.findByPk(id);
+const AttendanceSettingsHistory = sequelize.define('AttendanceSettingsHistory', {
+  id: { type: DataTypes.BIGINT, autoIncrement: true, primaryKey: true },
+  gymId: { type: DataTypes.BIGINT, allowNull: false, field: 'gym_id' },
+  branchId: { type: DataTypes.INTEGER, allowNull: true, field: 'branch_id' },
+  settingsId: { type: DataTypes.BIGINT, field: 'settings_id' },
+  changedBy: { type: DataTypes.BIGINT, allowNull: false, field: 'changed_by' },
+  action: { type: DataTypes.STRING(255), allowNull: false },
+  oldValues: { type: DataTypes.JSONB, field: 'old_values' },
+  newValues: { type: DataTypes.JSONB, field: 'new_values' }
+}, {
+  tableName: 'attendance_settings_history',
+  timestamps: true,
+  createdAt: 'created_at',
+  updatedAt: false
+});
 
 
 // 9. Gym Rating
@@ -281,24 +361,11 @@ Object.defineProperty(GymRating.prototype, '_id', { get() { return this.id; } })
 GymRating.findById = (id) => GymRating.findByPk(id);
 
 
-// 10. Progress Tracker
-const ProgressTracker = sequelize.define('ProgressTracker', {
-  id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-  userId: { type: DataTypes.INTEGER, allowNull: false },
-  date: { type: DataTypes.DATE, allowNull: false },
-  phyMetrics: { type: DataTypes.JSONB },
-  perfMetrics: { type: DataTypes.JSONB },
-  notes: { type: DataTypes.TEXT }
-}, { tableName: 'progress_trackers', timestamps: true });
-
-Object.defineProperty(ProgressTracker.prototype, '_id', { get() { return this.id; } });
-ProgressTracker.findById = (id) => ProgressTracker.findByPk(id);
-
-
 // 11. Wallet Transaction
 const WalletTransaction = sequelize.define('WalletTransaction', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   userId: { type: DataTypes.INTEGER, allowNull: false },
+  branchId: { type: DataTypes.INTEGER, allowNull: true, field: 'branch_id' },
   amount: { type: DataTypes.FLOAT, allowNull: false },
   type: { type: DataTypes.ENUM('Credit', 'Debit'), allowNull: false },
   status: { type: DataTypes.ENUM('Pending', 'Completed', 'Failed', 'Refunded', 'Pending Approval', 'Rejected'), defaultValue: 'Pending' },
@@ -321,6 +388,7 @@ const UserPlan = sequelize.define('UserPlan', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   userId: { type: DataTypes.INTEGER, allowNull: false },
   gymId: { type: DataTypes.INTEGER, allowNull: false },
+  branchId: { type: DataTypes.INTEGER, allowNull: true, field: 'branch_id' },
   planId: { type: DataTypes.INTEGER, allowNull: false },
   perDayCost: { type: DataTypes.FLOAT, allowNull: false },
   planDuration: { type: DataTypes.INTEGER, allowNull: false },
@@ -385,24 +453,11 @@ Object.defineProperty(SettlementRequest.prototype, '_id', { get() { return this.
 SettlementRequest.findById = (id) => SettlementRequest.findByPk(id);
 
 
-// 15. Admin Action
-const AdminAction = sequelize.define('AdminAction', {
-  id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-  gymId: { type: DataTypes.INTEGER, allowNull: false },
-  actionType: { type: DataTypes.ENUM('Verification', 'Suspension', 'FeatureUpdate', 'ContentModeration', 'Other'), allowNull: false },
-  notes: { type: DataTypes.TEXT },
-  actionData: { type: DataTypes.JSONB },
-  performedBy: { type: DataTypes.INTEGER, allowNull: false }
-}, { tableName: 'admin_actions', timestamps: true });
-
-Object.defineProperty(AdminAction.prototype, '_id', { get() { return this.id; } });
-AdminAction.findById = (id) => AdminAction.findByPk(id);
-
-
 // 16. Announcements
 const GymAnnouncement = sequelize.define('GymAnnouncement', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   gymId: { type: DataTypes.INTEGER, allowNull: false },
+  branchId: { type: DataTypes.INTEGER, allowNull: true, field: 'branch_id' },
   createdBy: { type: DataTypes.INTEGER },
   message: { type: DataTypes.TEXT, allowNull: false },
   targetUsers: { type: DataTypes.JSONB, defaultValue: [] }
@@ -425,10 +480,39 @@ Object.defineProperty(Announcement.prototype, '_id', { get() { return this.id; }
 // 17. Admin Plan
 const AdminPlan = sequelize.define('AdminPlan', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
+  code: { type: DataTypes.STRING(50), allowNull: true, unique: true },
   name: { type: DataTypes.STRING, allowNull: false },
+  tagline: { type: DataTypes.STRING(255), allowNull: true },
   description: { type: DataTypes.TEXT },
+  billingCycle: { type: DataTypes.STRING(30), defaultValue: 'monthly', field: 'billing_cycle' },
   duration: { type: DataTypes.INTEGER, allowNull: false },
+  trialDays: { type: DataTypes.INTEGER, defaultValue: 0, field: 'trial_days' },
+  graceDays: { type: DataTypes.INTEGER, defaultValue: 5, field: 'grace_days' },
   price: { type: DataTypes.FLOAT, allowNull: false },
+  discountPercent: { type: DataTypes.DECIMAL(5, 2), defaultValue: 0, field: 'discount_percent' },
+  taxPercent: { type: DataTypes.DECIMAL(5, 2), defaultValue: 18, field: 'tax_percent' },
+  isTaxInclusive: { type: DataTypes.BOOLEAN, defaultValue: false, field: 'is_tax_inclusive' },
+  maxBranches: { type: DataTypes.INTEGER, allowNull: true, field: 'max_branches' },
+  maxStaffUsers: { type: DataTypes.INTEGER, allowNull: true, field: 'max_staff_users' },
+  maxMembers: { type: DataTypes.INTEGER, allowNull: true, field: 'max_members' },
+  maxMembershipPlans: { type: DataTypes.INTEGER, allowNull: true, field: 'max_membership_plans' },
+  maxStorageMb: { type: DataTypes.INTEGER, allowNull: true, field: 'max_storage_mb' },
+  featuresJson: {
+    type: DataTypes.JSONB,
+    defaultValue: {
+      allowMultiBranch: true,
+      allowBranchPermissions: true,
+      allowDynamicPaymentGateway: true,
+      allowFinancialAccounting: true,
+      allowWorkoutManagement: true,
+      allowCustomBranding: false,
+      allowReportsExport: true
+    },
+    field: 'features_json'
+  },
+  sortOrder: { type: DataTypes.INTEGER, defaultValue: 0, field: 'sort_order' },
+  isPopular: { type: DataTypes.BOOLEAN, defaultValue: false, field: 'is_popular' },
+  isPublic: { type: DataTypes.BOOLEAN, defaultValue: true, field: 'is_public' },
   isActive: { type: DataTypes.BOOLEAN, defaultValue: true }
 }, { tableName: 'admin_plans', timestamps: true });
 
@@ -491,15 +575,14 @@ export {
   Plan,
   GymPlanRevenue,
   AnalyticsCache,
-  UserGymLog,
-  GymDailyStats,
+  MemberAttendance,
+  AttendanceSettings,
+  AttendanceSettingsHistory,
   GymRating,
-  ProgressTracker,
   WalletTransaction,
   UserPlan,
   UserFitnessProfile,
   SettlementRequest,
-  AdminAction,
   GymAnnouncement,
   Announcement,
   AdminPlan,

@@ -11,6 +11,14 @@ export const ClientCompanyMaster = sequelize.define('ClientCompanyMaster', {
     type: DataTypes.INTEGER,
     allowNull: true,
   },
+  payment_account_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    references: {
+      model: 'api_accounts',
+      key: 'id'
+    }
+  },
   name: {
     type: DataTypes.STRING(30),
     allowNull: true,
@@ -232,6 +240,46 @@ export const ClientCompanyMaster = sequelize.define('ClientCompanyMaster', {
   bannerJson: {
     type: DataTypes.TEXT,
     allowNull: true,
+  },
+  current_plan_id: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+  },
+  subscription_status: {
+    type: DataTypes.STRING(30),
+    allowNull: false,
+    defaultValue: 'active',
+  },
+  subscription_start_date: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  subscription_expiry_date: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  grace_until: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  trial_ends_at: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  auto_renew: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+  },
+  custom_quota_overrides: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+    defaultValue: {},
+  },
+  rights_override_mode: {
+    type: DataTypes.STRING(30),
+    allowNull: false,
+    defaultValue: 'plan_synced',
   },
 }, {
   tableName: 'client_company_master',

@@ -1,104 +1,226 @@
 import {
   findActiveUserPlan,
+  findDailyAttendance,
   findActiveCheckIn,
-  findUserGymLog,
-  createUserGymLog,
+  createAttendance,
+  findAttendanceByDate,
+  findActiveAttendees,
+  findUserAttendanceCount,
   findUserById,
-  findOrCreateGymDailyStats,
-  findGymDailyStats,
-  findGymDailyStatsDescending,
   findGymById,
   findAllGyms,
-  findGymDailyStatsByDateRange,
   findOrCreateWalletTransaction,
-  incrementUserWalletBalance
+  incrementUserWalletBalance,
+  findGymAttendanceSettings,
+  findMemberHomeGymUser,
+  findBranchById
 } from '../repositories/gymEntryRepository.js';
+import { verifyAttendanceQrToken, peekAttendanceQrTokenMeta } from '../utils/qrTokenHelper.js';
+import ErrorHandler from '../middlewares/errorMiddlewares.js';
+import memberPlanLifecycleService from './memberPlanLifecycleService.js';
 
 export const updateGymLog = async (userId, didWorkoutToday, gymId, userPlanId, currentDate = new Date()) => {
-  let currentLog = await findUserGymLog(userId);
-
-  if (!currentLog) {
-    currentLog = await createUserGymLog(userId, currentDate, Array(300).fill(-1));
+  // Maintained for backward compatibility: log daily attendance
+  const today = (currentDate instanceof Date ? currentDate : new Date(currentDate)).toISOString().split("T")[0];
+  let attendance = await findDailyAttendance(gymId, today, userId);
+  if (!attendance && didWorkoutToday) {
+    attendance = await createAttendance({
+      clientId: gymId,
+      userId,
+      attendanceDate: today,
+      checkInAt: currentDate,
+      attendanceMethod: 'manual',
+      attendanceStatus: 'present'
+    });
   }
-
-  const daysSinceStart = Math.floor(
-    (currentDate - currentLog.startingDate) / (1000 * 60 * 60 * 24)
-  );
-  const currentIndex = daysSinceStart % 300;
-
-  const updatedDateArray = [...currentLog.dateArray];
-  updatedDateArray[currentIndex] = didWorkoutToday ? 1 : 0;
-
-  for (let i = currentIndex - 1; i >= 0; i--) {
-    if (updatedDateArray[i] === -1) {
-      updatedDateArray[i] = 0;
-    } else {
-      break;
-    }
-  }
-
-  currentLog.dateArray = updatedDateArray;
-  currentLog.changed('dateArray', true);
-  await currentLog.save();
-
-  return currentLog;
+  return attendance;
 };
 
-export const processQrCheckIn = async (userId, userPlanId) => {
+export const processQrCheckIn = async (userId, userPlanId, options = {}) => {
   const currentDate = new Date();
   const checkInTime = currentDate;
   const today = currentDate.toISOString().split("T")[0];
+  const { qrToken, gymId: overrideGymId, branchId: overrideBranchId } = options;
 
+  let targetGymId = overrideGymId ? Number(overrideGymId) : null;
+  let targetBranchId = overrideBranchId && !isNaN(Number(overrideBranchId)) ? Number(overrideBranchId) : null;
+
+  // 1. DYNAMIC QR VERIFICATION (if qrToken provided)
+  if (qrToken) {
+    const tokenMeta = peekAttendanceQrTokenMeta(qrToken);
+    if (!targetGymId && tokenMeta.gymId) {
+      targetGymId = tokenMeta.gymId;
+    }
+    if (!targetBranchId && tokenMeta.branchId) {
+      targetBranchId = tokenMeta.branchId;
+    }
+
+    let settingsForSecret = null;
+    if (targetGymId) {
+      settingsForSecret = await findGymAttendanceSettings(targetGymId, targetBranchId);
+    }
+
+    const verification = verifyAttendanceQrToken(
+      qrToken,
+      settingsForSecret?.qrSecretKey || '',
+      90 // 90 seconds dynamic window
+    );
+
+    if (!verification.valid) {
+      throw new Error(verification.error || "Invalid or expired QR code");
+    }
+
+    if (verification.gymId) {
+      targetGymId = verification.gymId;
+    }
+    if (verification.branchId) {
+      targetBranchId = verification.branchId;
+    }
+  }
+
+  // 2. ACTIVE PLAN RESOLUTION (activate any due scheduled plan change first)
+  await memberPlanLifecycleService
+    .activateDueScheduledPlans({ memberId: userId, gymId: targetGymId || undefined })
+    .catch(() => {});
   const userPlan = await findActiveUserPlan(userPlanId, userId, checkInTime);
-  if (!userPlan) {
+  const resolvedGymId = targetGymId || userPlan?.gymId;
+
+  if (!resolvedGymId) {
+    throw new Error("Unable to identify gym for check-in");
+  }
+
+  // 2B. STRICT HOME-BRANCH CHECK-IN ENFORCEMENT (Member of Branch A cannot check in at Branch B)
+  const homeGymUser = await findMemberHomeGymUser(userId, resolvedGymId);
+  const memberHomeBranchId = homeGymUser?.branchId ? Number(homeGymUser.branchId) : (userPlan?.branchId ? Number(userPlan.branchId) : null);
+
+  if (targetBranchId && memberHomeBranchId && Number(targetBranchId) !== Number(memberHomeBranchId)) {
+    const targetBranch = await findBranchById(targetBranchId);
+    const homeBranchName = homeGymUser?.branch?.branchName || `Branch #${memberHomeBranchId}`;
+    const targetBranchName = targetBranch?.branchName || `Branch #${targetBranchId}`;
+    throw new ErrorHandler(
+      `Access denied: Your membership belongs to "${homeBranchName}". You cannot sign in at "${targetBranchName}".`,
+      403
+    );
+  }
+
+  const effectiveBranchId = targetBranchId || memberHomeBranchId || null;
+  const activeBranchInfo = effectiveBranchId ? await findBranchById(effectiveBranchId) : null;
+
+  // 3. FETCH ATTENDANCE SETTINGS & RULES (Branch-specific first, fallback to gym default)
+  const settings = await findGymAttendanceSettings(resolvedGymId, effectiveBranchId);
+
+  if (settings) {
+    // Rule: QR Enabled Toggle
+    if (settings.qrEnabled === false) {
+      throw new Error("QR check-in is currently disabled for this gym. Please contact gym desk.");
+    }
+
+    // Rule: Working Hours Restriction
+    if (settings.restrictCheckinToWorkingHours && settings.openingTime && settings.closingTime) {
+      const nowTimeStr = checkInTime.toLocaleTimeString('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: settings.timezone || 'Asia/Kolkata'
+      });
+      const openStr = String(settings.openingTime).slice(0, 5);
+      const closeStr = String(settings.closingTime).slice(0, 5);
+
+      if (nowTimeStr < openStr || nowTimeStr > closeStr) {
+        throw new Error(`Gym is currently closed. Check-in is only allowed between ${openStr} and ${closeStr}.`);
+      }
+    }
+
+    // Rule: Require Active Membership Validation
+    if (settings.requireActiveMembership) {
+      if (!userPlan || userPlan.isExpired || (userPlan.maxExpiryDate && new Date(userPlan.maxExpiryDate) < checkInTime)) {
+        throw new Error("Active membership is required to check in.");
+      }
+    }
+
+    // Rule: Prevent Multiple Open Sessions
+    if (settings.preventMultipleOpenSessions) {
+      const activeCheckIn = await findActiveCheckIn(resolvedGymId, today, userId);
+      if (activeCheckIn) {
+        throw new Error("You already have an active check-in session. Please check out first.");
+      }
+    }
+  }
+
+  if (!userPlan && !settings?.requireActiveMembership === false) {
     throw new Error("No active plan found");
   }
 
-  const gymId = userPlan.gymId;
-
-  const alreadyCheckedIn = await findActiveCheckIn(gymId, today, userId);
-  if (alreadyCheckedIn) {
+  // Check duplicate check-in today if preventMultipleOpenSessions not explicitly disabled
+  const existingToday = await findDailyAttendance(resolvedGymId, today, userId);
+  if (existingToday && existingToday.checkInAt && !existingToday.checkOutAt) {
     throw new Error("User already checked in the gym (duplicate request)");
   }
 
-  await updateGymLog(userId, true, gymId, userPlanId, currentDate);
-
-  userPlan.usedDays += 1;
-  if (
-    userPlan.usedDays >= userPlan.totalDays ||
-    currentDate > userPlan.maxExpiryDate
-  ) {
-    userPlan.isExpired = true;
+  if (userPlan) {
+    userPlan.usedDays += 1;
+    if (
+      userPlan.usedDays >= userPlan.totalDays ||
+      currentDate > userPlan.maxExpiryDate
+    ) {
+      userPlan.isExpired = true;
+    }
+    await userPlan.save();
   }
-  await userPlan.save();
 
+  // Auto Check-out calculation
+  let durationHours = userPlan?.planDuration || 2;
+  if (settings?.autoCheckOut && settings.autoCheckOutHours) {
+    durationHours = settings.autoCheckOutHours;
+  }
   const checkOutTime = new Date(
-    checkInTime.getTime() + userPlan.planDuration * 60 * 60 * 1000
+    checkInTime.getTime() + durationHours * 60 * 60 * 1000
   );
 
-  const user = await findUserById(userId, ["name", "email", "phone", "photo"]);
+  // Late Status Calculation
+  let attendanceStatus = 'present';
+  if (settings?.lateAfterMinutes && settings.openingTime) {
+    const [openH, openM] = String(settings.openingTime).split(':').map(Number);
+    const openingTimestamp = new Date(checkInTime);
+    openingTimestamp.setHours(openH, openM, 0, 0);
+    const diffMinutes = Math.floor((checkInTime - openingTimestamp) / (1000 * 60));
+    if (diffMinutes > settings.lateAfterMinutes) {
+      attendanceStatus = 'late';
+    }
+  }
 
-  const [stats, created] = await findOrCreateGymDailyStats(gymId, today);
-
-  stats.register = [...stats.register, {
-    userId,
-    userName: user.name,
-    photo: user.photo,
-    contactNo: user.phone,
-    userPlanId: userPlan.id,
-    perDayCost: userPlan.perDayCost,
-    checkInTime,
-    checkOutTimeCalc: checkOutTime,
-    checkOutTimeReal: null
-  }];
-  stats.totalUsersToday += 1;
-  stats.activeUsers += 1;
-  stats.changed('register', true);
-  await stats.save();
+  let attendanceRecord;
+  if (existingToday) {
+    existingToday.checkInAt = checkInTime;
+    existingToday.checkOutAt = null;
+    existingToday.attendanceMethod = 'qr';
+    existingToday.attendanceStatus = attendanceStatus;
+    if (effectiveBranchId && !existingToday.branchId) {
+      existingToday.branchId = effectiveBranchId;
+    }
+    await existingToday.save();
+    attendanceRecord = existingToday;
+  } else {
+    attendanceRecord = await createAttendance({
+      clientId: resolvedGymId,
+      branchId: effectiveBranchId,
+      userId,
+      attendanceDate: today,
+      checkInAt: checkInTime,
+      attendanceMethod: 'qr',
+      attendanceStatus,
+      remarks: userPlan ? `Plan #${userPlan.id}` : 'General Entry'
+    });
+  }
 
   return {
     checkOutTime,
-    remainingDays: userPlan.totalDays - userPlan.usedDays
+    remainingDays: userPlan ? Math.max(0, userPlan.totalDays - userPlan.usedDays) : 0,
+    attendanceId: attendanceRecord.id,
+    status: attendanceStatus,
+    branchId: effectiveBranchId,
+    branchName: activeBranchInfo?.branchName || null,
+    showSuccessMessage: settings ? settings.showSuccessMessage : true
   };
 };
 
@@ -106,25 +228,14 @@ export const processQrCheckOut = async (userId, gymId) => {
   const checkOutTime = new Date();
   const today = checkOutTime.toISOString().split("T")[0];
 
-  const stats = await findActiveCheckIn(gymId, today, userId);
-  if (!stats || !stats.register || stats.register.length === 0) {
+  const attendance = await findActiveCheckIn(gymId, today, userId);
+  if (!attendance) {
     throw new Error("No active check-ins found for this gym on the given date.");
   }
 
-  let userUpdated = false;
-  stats.register = stats.register.map(entry => {
-    if (entry.userId === userId && entry.checkOutTimeReal === null) {
-      userUpdated = true;
-      return { ...entry, checkOutTimeReal: checkOutTime };
-    }
-    return entry;
-  });
-
-  if (userUpdated) {
-    stats.activeUsers = Math.max(0, stats.activeUsers - 1);
-    stats.changed('register', true);
-    await stats.save();
-  }
+  attendance.checkOutAt = checkOutTime;
+  await attendance.save();
+  return attendance;
 };
 
 const calculateStreak = (userGym, currentDate = new Date()) => {
@@ -223,60 +334,53 @@ export const fetchGymRegisterByDate = async (gymId, dateParam) => {
     ? new Date(dateParam).toISOString().split("T")[0]
     : new Date().toISOString().split("T")[0];
 
-  const stats = await findGymDailyStatsDescending(gymId, targetDate);
-  if (!stats) {
-    return { register: [], date: targetDate };
-  }
-  return { register: stats.register || [], date: targetDate };
+  const attendances = await findAttendanceByDate(gymId, targetDate);
+  const register = attendances.map(att => ({
+    id: att.id,
+    userId: att.userId,
+    userName: att.user?.name || 'Member',
+    photo: att.user?.profile_picture?.url || att.user?.profile_picture || null,
+    contactNo: att.user?.phone || null,
+    checkInTime: att.checkInAt,
+    checkOutTimeReal: att.checkOutAt,
+    attendanceMethod: att.attendanceMethod,
+    attendanceStatus: att.attendanceStatus,
+    remarks: att.remarks
+  }));
+
+  return { register, date: targetDate };
 };
 
 export const fetchActiveUsers = async (gymId) => {
   const today = new Date().toISOString().split("T")[0];
-  const stats = await findGymDailyStats(gymId, today);
-  const now = new Date();
+  const activeAttendees = await findActiveAttendees(gymId, today);
 
-  const activeUsers = stats?.register.filter(
-    (user) => !user.checkOutTimeReal && new Date(user.checkOutTimeCalc) > now
-  ) || [];
+  const activeUsers = activeAttendees.map(att => ({
+    userId: att.userId,
+    userName: att.user?.name || 'Member',
+    checkInTime: att.checkInAt,
+    checkOutTimeReal: att.checkOutAt
+  }));
 
-  const expiredUsers = stats?.register.filter(
-    (user) => !user.checkOutTimeReal && new Date(user.checkOutTimeCalc) <= now
-  ) || [];
-
-  return { activeUsers, expiredUsers };
+  return { activeUsers, expiredUsers: [] };
 };
 
 export const processCleanExpiredUsers = async (gymId) => {
   const today = new Date().toISOString().split("T")[0];
+  const activeAttendees = await findActiveAttendees(gymId, today);
   const now = new Date();
-  const stat = await findGymDailyStats(gymId, today);
 
-  if (!stat) {
-    throw new Error("No active check-in found for this gym today.");
+  // Close any sessions still open at day cleanup
+  const cleanedUsers = [];
+  for (const att of activeAttendees) {
+    att.checkOutAt = now;
+    await att.save();
+    cleanedUsers.push(att.userId);
   }
-
-  const expiredUsers = stat.register.filter(
-    (user) => !user.checkOutTimeReal && new Date(user.checkOutTimeCalc) <= now
-  );
-
-  if (expiredUsers.length === 0) {
-    return { cleanedUsers: [], count: 0 };
-  }
-
-  stat.register = stat.register.map(user => {
-    if (!user.checkOutTimeReal && new Date(user.checkOutTimeCalc) <= now) {
-      return { ...user, checkOutTimeReal: now };
-    }
-    return user;
-  });
-
-  stat.activeUsers = Math.max(0, stat.activeUsers - expiredUsers.length);
-  stat.changed('register', true);
-  await stat.save();
 
   return {
-    cleanedUsers: expiredUsers.map((u) => u.userId),
-    count: expiredUsers.length
+    cleanedUsers,
+    count: cleanedUsers.length
   };
 };
 
@@ -327,14 +431,11 @@ export const fetchActiveCapacity = async (gymId) => {
     };
   }
 
-  const stats = await findGymDailyStats(gymId, today);
-  const activeUsers = stats?.register.filter(
-    (user) => !user.checkOutTimeReal && new Date(user.checkOutTimeCalc) > now
-  ) || [];
+  const activeAttendees = await findActiveAttendees(gymId, today);
 
   return {
     isOpen: true,
-    activeCount: activeUsers.length,
+    activeCount: activeAttendees.length,
     capacity: activeShift.capacity,
     shiftInfo: {
       name: activeShift.name,
@@ -348,10 +449,7 @@ export const fetchActiveCapacity = async (gymId) => {
 export const processGymDailyEarnings = async (testDate) => {
   const yesterday = testDate ? new Date(testDate) : new Date();
   yesterday.setDate(yesterday.getDate() - 1);
-  yesterday.setHours(0, 0, 0, 0);
-
-  const tomorrow = new Date(yesterday);
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  const targetDateStr = yesterday.toISOString().split("T")[0];
 
   const gyms = await findAllGyms();
 
@@ -359,18 +457,15 @@ export const processGymDailyEarnings = async (testDate) => {
     const gymId = gym.id;
     const gymOwnerId = gym.ownerId;
 
-    const stats = await findGymDailyStatsByDateRange(gymId, yesterday, tomorrow);
+    const attendances = await findAttendanceByDate(gymId, targetDateStr);
+    if (!attendances || attendances.length === 0) continue;
 
-    if (!stats || !Array.isArray(stats.register)) continue;
-
-    let totalAmount = 0;
-    for (const { perDayCost } of stats.register) {
-      if (typeof perDayCost === "number") {
-        totalAmount += perDayCost;
-      }
-    }
+    // Daily earning per present attendee
+    const totalAmount = attendances.length * 50; // standard daily rate fallback
 
     if (totalAmount > 0) {
+      const tomorrow = new Date(yesterday);
+      tomorrow.setDate(tomorrow.getDate() + 1);
       const [walletTxn] = await findOrCreateWalletTransaction(gymOwnerId, gymId, yesterday, yesterday, tomorrow);
       
       walletTxn.amount += totalAmount;

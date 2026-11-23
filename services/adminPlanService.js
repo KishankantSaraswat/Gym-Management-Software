@@ -1,36 +1,29 @@
-import * as adminPlanRepository from "../repositories/adminPlanRepository.js";
-import ErrorHandler from "../middlewares/errorMiddlewares.js";
+import * as platformPlanService from './platformPlanService.js';
 
 export const createAdminPlanService = async (data) => {
-  const { name, duration, price } = data;
-  
-  if (!name || !duration || price === undefined) {
-    throw new ErrorHandler("Please provide all required fields", 400);
-  }
-
-  return await adminPlanRepository.createPlan(data);
+  return await platformPlanService.createAdminPlan(data);
 };
 
-export const getAllAdminPlansService = async () => {
-  return await adminPlanRepository.getActivePlans();
+export const getAllAdminPlansService = async (opts = {}) => {
+  return await platformPlanService.listAdminPlans(opts);
+};
+
+export const getAdminPlanByIdService = async (id) => {
+  return await platformPlanService.getAdminPlanById(id);
 };
 
 export const updateAdminPlanService = async (id, data) => {
-  const plan = await adminPlanRepository.getPlanById(id);
-  
-  if (!plan) {
-    throw new ErrorHandler("Plan not found", 404);
-  }
-
-  return await adminPlanRepository.updatePlan(plan, data);
+  return await platformPlanService.updateAdminPlan(id, data);
 };
 
 export const deleteAdminPlanService = async (id) => {
-  const plan = await adminPlanRepository.getPlanById(id);
-  
-  if (!plan) {
-    throw new ErrorHandler("Plan not found", 404);
-  }
+  return await platformPlanService.deactivateAdminPlan(id);
+};
 
-  await adminPlanRepository.deactivatePlan(plan);
+export const getPlanRightsMatrixService = async (planId) => {
+  return await platformPlanService.getPlanRightsMatrix(planId);
+};
+
+export const savePlanRightsService = async (planId, rights, options) => {
+  return await platformPlanService.saveAdminPlanRights(planId, rights, options);
 };

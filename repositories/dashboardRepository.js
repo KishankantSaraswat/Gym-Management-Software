@@ -1,5 +1,5 @@
 import { Op } from 'sequelize';
-import { UserPlan, GymDailyStats, GymPlanRevenue, AnalyticsCache, Gym, User, WalletTransaction, Plan } from "../models/index.js";
+import { UserPlan, MemberAttendance, GymPlanRevenue, AnalyticsCache, Gym, User, WalletTransaction, Plan } from "../models/index.js";
 
 export const getGymById = async (gymId, ownerId = null) => {
   let gym = null;
@@ -32,11 +32,12 @@ export const getGymById = async (gymId, ownerId = null) => {
   return null;
 };
 
-export const getActiveMembersCount = async (gymId) => {
+export const getActiveMembersCount = async (gymId, branchId = null) => {
   return await UserPlan.count({
     where: {
       gymId,
-      isExpired: false
+      isExpired: false,
+      ...(branchId ? { branchId: Number(branchId) } : {})
     }
   });
 };
@@ -72,10 +73,15 @@ export const updateAnalyticsCache = async (gymId, type, data) => {
   return cache;
 };
 
-export const getAllPlanRevenues = async (gymId) => {
+export const getAllPlanRevenues = async (gymId, branchId = null) => {
   return await GymPlanRevenue.findAll({
     where: { gymId },
-    include: [{ model: Plan, as: 'plan', attributes: ['name', 'planType'] }]
+    include: [{
+      model: Plan,
+      as: 'plan',
+      attributes: ['name', 'planType', 'branchId'],
+      ...(branchId ? { where: { branchId: Number(branchId) }, required: true } : {})
+    }]
   });
 };
 
@@ -88,36 +94,44 @@ export const getCompletedDebitTransactions = async () => {
   });
 };
 
-export const getActiveUserPlans = async (gymId) => {
+export const getActiveUserPlans = async (gymId, branchId = null) => {
   return await UserPlan.findAll({
     where: {
       gymId,
-      isExpired: false
+      isExpired: false,
+      ...(branchId ? { branchId: Number(branchId) } : {})
     },
     include: [{ model: Plan, as: 'plan', attributes: ['name', 'planType'] }]
   });
 };
 
-export const getExpiringSoonCount = async (gymId, currentDate, sevenDaysFromNow) => {
+export const getExpiringSoonCount = async (gymId, currentDate, sevenDaysFromNow, branchId = null) => {
   return await UserPlan.count({
     where: {
       gymId,
       isExpired: false,
+      ...(branchId ? { branchId: Number(branchId) } : {}),
       maxExpiryDate: { [Op.lte]: sevenDaysFromNow, [Op.gte]: currentDate }
     }
   });
 };
 
-export const getNewUserPlans = async (gymId, minPurchaseDate = null) => {
+export const getNewUserPlans = async (gymId, minPurchaseDate = null, branchId = null) => {
   const query = { gymId };
+  if (branchId) {
+    query.branchId = Number(branchId);
+  }
   if (minPurchaseDate) {
     query.purchaseDate = { [Op.gte]: minPurchaseDate };
   }
   return await UserPlan.findAll({ where: query });
 };
 
-export const getUserPlansList = async (gymId, type, sevenDaysFromNow = null) => {
+export const getUserPlansList = async (gymId, type, sevenDaysFromNow = null, branchId = null) => {
   const query = { gymId };
+  if (branchId) {
+    query.branchId = Number(branchId);
+  }
   if (type === 'expired') {
     query.isExpired = true;
   } else if (type === 'expiring') {
@@ -168,9 +182,11 @@ export const getUserPlanById = async (planId) => {
   });
 };
 
-export const getGymDailyStats = async (gymId) => {
-  return await GymDailyStats.findAll({
-    where: { gymId },
-    attributes: ['register']
+export const getMemberAttendances = async (clientId, userId = null) => {
+  const where = { clientId };
+  if (userId) where.userId = userId;
+  return await MemberAttendance.findAll({
+    where,
+    attributes: ['id', 'userId', 'checkInAt', 'checkOutAt', 'attendanceDate', 'attendanceStatus']
   });
 };

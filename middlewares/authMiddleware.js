@@ -16,6 +16,7 @@ import ErrorHandler from "./errorMiddlewares.js";
 import jwt from "jsonwebtoken";
 import sessionService from "../services/sessionService.js";
 import masterAuthzService from "../services/masterAuthzService.js";
+import branchContextService from "../services/branchContextService.js";
 
 /**
  * Primary Authentication Middleware
@@ -57,7 +58,7 @@ export const isAuthenticated = catchAsyncErrors(async (req, res, next) => {
 
         // 4. Retrieve User (ClientCompanyUser, AdminUser or regular User)
         if (decoded.userType === 'ClientCompanyUser') {
-            const { ClientCompanyUser, ClientCompanyMaster, ClientCompanyUserGroup, ClientCompanyUserGroupPermission, ClientCompanyUserPermission } = await import('../models/index.js');
+            const { ClientCompanyUser } = await import('../models/index.js');
             const clientUser = await ClientCompanyUser.findByPk(userId);
 
             if (!clientUser || !clientUser.status) {
@@ -70,11 +71,23 @@ export const isAuthenticated = catchAsyncErrors(async (req, res, next) => {
             req.isClientCompanyUser = true;
             req.sessionId = decoded.session_id || null;
 
-            // Load permissions
-            const groupPerms = clientUser.groupId
-                ? await ClientCompanyUserGroupPermission.findAll({ where: { groupId: clientUser.groupId, companyId: clientUser.companyId }, raw: true })
-                : [];
-            const userPerms = await ClientCompanyUserPermission.findAll({ where: { userId: clientUser.id, companyId: clientUser.companyId }, raw: true });
+            const requestedBranchRaw = req.headers['x-branch-id'] || req.query.branchId || null;
+            const reqUrl = String(req.originalUrl || req.url || '');
+            const allowFallback = reqUrl.includes('/client-company/me') || reqUrl.includes('/client-company/branches');
+
+            const branchContext = await branchContextService.resolveClientUserBranchContext(
+                clientUser,
+                requestedBranchRaw,
+                { allowFallback }
+            );
+            req.branchContext = branchContext;
+            req.branch = branchContext.activeBranch;
+
+            const { effectiveRights } = await branchContextService.resolveClientUserMenusForBranch(
+                clientUser,
+                null,
+                branchContext.activeBranchId
+            );
 
             req.authContext = {
                 user_id: clientUser.id,
@@ -83,7 +96,12 @@ export const isAuthenticated = catchAsyncErrors(async (req, res, next) => {
                 company_id: clientUser.companyId,
                 role: clientUser.role,
                 is_company_owner: clientUser.isCompanyOwner,
-                permissions: groupPerms.concat(userPerms)
+                permissions: effectiveRights,
+                available_branches: branchContext.availableBranches,
+                active_branch_id: branchContext.activeBranchId,
+                branch: branchContext.activeBranch,
+                can_access_all_branches: branchContext.canAccessAllBranches,
+                branch_mode: branchContext.mode
             };
 
             return next();
@@ -168,6 +186,24 @@ export const isAuthenticated = catchAsyncErrors(async (req, res, next) => {
 });
 
 /**
+ * Optional Authentication Middleware
+ * Attaches req.user and req.branchContext when a Bearer token is supplied, without rejecting unauthenticated callers.
+ */
+export const optionalAuth = async (req, res, next) => {
+    const authHeader = req.headers.authorization;
+    const cookieToken = req.cookies?.gymshood_token;
+    if ((!authHeader || !authHeader.startsWith('Bearer')) && !cookieToken) {
+        return next();
+    }
+    return isAuthenticated(req, res, (err) => {
+        if (err) {
+            return next();
+        }
+        return next();
+    });
+};
+
+/**
  * Centralized RBAC Permission Guard Middleware
  * Evaluates requested permissions against Redis cached authContext
  */
@@ -244,6 +280,38 @@ export const requireRole = (...allowedRoles) => {
     };
 };
 
+export const requireClientBranchRight = (menuCode, action = 'view') => {
+    return catchAsyncErrors(async (req, res, next) => {
+        if (!req.user) {
+            return next(new ErrorHandler("User not authenticated", 401));
+        }
+        if (req.user.isSuperAdmin || req.user.role === 'Admin' || req.user.isCompanyOwner) {
+            return next();
+        }
+        const effectiveRights = req.authContext?.permissions;
+        if (!Array.isArray(effectiveRights)) {
+            return next(new ErrorHandler("Branch permission context missing.", 403));
+        }
+
+        const fieldMap = {
+            view: 'viewRight',
+            add: 'addRight',
+            edit: 'editRight',
+            delete: 'deleteRight',
+            excel: 'excelRight'
+        };
+        const rightField = fieldMap[String(action).toLowerCase()] || 'viewRight';
+        const matched = effectiveRights.find(
+            r => String(r.menuCode || '').toUpperCase() === String(menuCode).toUpperCase()
+        );
+
+        if (!matched || !matched[rightField]) {
+            return next(new ErrorHandler(`Permission denied: missing ${action} right for ${menuCode} on the active branch.`, 403));
+        }
+        return next();
+    });
+};
+
 export const isAdmin = (req, res, next) => {
     // Only AdminUser (or users with Admin role / isSuperAdmin) can access Admin portal & APIs
     if (req.isAdminUser || req.user?.isSuperAdmin || req.user?.role === 'Admin') {
@@ -253,7 +321,16 @@ export const isAdmin = (req, res, next) => {
 };
 
 export const isClientUser = (req, res, next) => {
-    if (req.isClientCompanyUser || req.user?.companyId) {
+    // 1. ClientCompanyUser directly
+    if (req.isClientCompanyUser || req.user?.companyId || req.authContext?.company_id) {
+        return next();
+    }
+    // 2. Platform Admin / SuperAdmin can manage client company resources
+    if (req.isAdminUser || req.user?.isSuperAdmin || req.user?.role === 'Admin') {
+        return next();
+    }
+    // 3. GymOwner / Partner user
+    if (req.user?.role === 'GymOwner') {
         return next();
     }
     return next(new ErrorHandler("Access denied: Client company user privileges required.", 403));
@@ -315,16 +392,23 @@ export const hasActivePlan = catchAsyncErrors(async (req, res, next) => {
     next();
 });
 
-// Middleware to check if Gym Owner has an active subscription
+// Middleware to check if Gym Owner / Client Company has an active subscription
 export const isSubscriptionActive = catchAsyncErrors(async (req, res, next) => {
-    if (req.user.role === 'Admin' || req.user.isSuperAdmin) {
+    // Platform Admins / SuperAdmins always bypass
+    if (req.isAdminUser || req.user?.isSuperAdmin || req.user?.role === 'Admin') {
         return next();
     }
 
-    // 1. If Client Company User (Company is our Gym)
-    if (req.isClientCompanyUser || req.user?.companyId) {
+    // Pure mobile gym members bypass partner subscription checks
+    if (req.user?.role === 'User' && !req.isClientCompanyUser && !req.user?.companyId && !req.user?.isCompanyOwner) {
+        return next();
+    }
+
+    // 1. Client Company User / Partner (ClientCompanyMaster is the Gym Tenant)
+    if (req.isClientCompanyUser || req.user?.companyId || req.authContext?.company_id) {
+        const companyId = req.user?.companyId || req.authContext?.company_id;
         const { ClientCompanyMaster } = await import('../models/index.js');
-        const companyId = req.user.companyId || req.authContext?.company_id;
+        const { evaluateCompanySubscription } = await import('../services/companySubscriptionService.js');
         const company = await ClientCompanyMaster.findByPk(companyId);
 
         if (!company) {
@@ -332,11 +416,42 @@ export const isSubscriptionActive = catchAsyncErrors(async (req, res, next) => {
         }
 
         if (company.status === 0 || company.status === false) {
-            return res.status(403).json({
+            return res.status(402).json({
                 success: false,
-                message: "Your company account is inactive. Please contact administrator.",
+                code: 'COMPANY_SUSPENDED',
+                requiresPayment: true,
+                subscriptionStatus: 'suspended',
+                message: "Your company account is suspended or inactive. Please contact platform administrator.",
                 gymId: company.id,
                 name: company.name
+            });
+        }
+
+        const subState = await evaluateCompanySubscription(company);
+        req.companySubscription = subState;
+
+        if (subState.inGracePeriod) {
+            res.setHeader('X-Subscription-Warning', 'GRACE_PERIOD');
+            res.setHeader('X-Subscription-Days-Left', String(subState.graceDaysRemaining || 0));
+        } else if (subState.isExpiringSoon && subState.daysRemaining !== null) {
+            res.setHeader('X-Subscription-Warning', 'EXPIRING_SOON');
+            res.setHeader('X-Subscription-Days-Left', String(subState.daysRemaining));
+        }
+
+        if (subState.isLocked) {
+            return res.status(402).json({
+                success: false,
+                code: 'SUBSCRIPTION_REQUIRED',
+                requiresPayment: true,
+                subscriptionStatus: subState.effectiveStatus,
+                expiryDate: subState.expiryDate,
+                currentPlan: subState.plan,
+                upgradeUrl: '/my-plan',
+                gymId: company.id,
+                name: company.name,
+                message: subState.effectiveStatus === 'pending_payment'
+                    ? "Plan activation requires payment. Please complete your subscription payment to continue."
+                    : "Your subscription has expired. Please renew or upgrade your plan to regain access."
             });
         }
 
@@ -345,7 +460,8 @@ export const isSubscriptionActive = catchAsyncErrors(async (req, res, next) => {
             name: company.name,
             ownerId: req.user.id,
             companyId: company.id,
-            subscriptionStatus: 'active',
+            subscriptionStatus: subState.effectiveStatus,
+            subscriptionExpiry: subState.expiryDate,
             latitude: company.latitude || null,
             longitude: company.longitude || null,
             address: company.address || null
@@ -370,14 +486,16 @@ export const isSubscriptionActive = catchAsyncErrors(async (req, res, next) => {
             await gym.save();
         }
 
-        return res.status(403).json({
+        return res.status(402).json({
             success: false,
+            code: 'SUBSCRIPTION_REQUIRED',
             message: "Your subscription is not active. Please renew your plan.",
             gymId: gym.id,
             name: gym.name,
             subscriptionStatus: gym.subscriptionStatus,
             subscriptionExpiry: gym.subscriptionExpiry,
-            requiresPayment: true
+            requiresPayment: true,
+            upgradeUrl: '/my-plan'
         });
     }
 

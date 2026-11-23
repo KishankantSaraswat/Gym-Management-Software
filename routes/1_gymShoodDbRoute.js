@@ -52,13 +52,15 @@ import {
 
 import {
   getGymDashboardStats,
+  getGymDashboardOverview,
   getRevenueAnalytics,
   getMemberAnalytics,
   getActiveMemberDetails,
   getSingleMemberDetails
 } from "../controllers/6_dashboardController.js";
 
-import { isAuthenticated, isGymOwner, isSubscriptionActive } from "../middlewares/authMiddleware.js";
+import { isAuthenticated, optionalAuth, isGymOwner, isSubscriptionActive } from "../middlewares/authMiddleware.js";
+import { enforcePlanQuota } from "../middlewares/planAccessMiddleware.js";
 import { body, validationResult } from "express-validator";
 import ErrorHandler from "../middlewares/errorMiddlewares.js";
 
@@ -151,8 +153,8 @@ router.delete("/announcements/gym/:announcementId",
 );
 
 // Plans Management Routes (gymId not require also, as gymOwner can create only 1 gym)
-router.post("/:gymId/plans", isAuthenticated, isGymOwner, isSubscriptionActive, validatePlanCreation, createPlan); //plans/:gymId (not extendable && feels gym belong to a plan)
-router.get("/plans/gym/:gymId", getGymPlans);  //as plans of user also: route should be clear
+router.post("/:gymId/plans", isAuthenticated, isGymOwner, isSubscriptionActive, enforcePlanQuota("membershipPlans"), validatePlanCreation, createPlan); //plans/:gymId (not extendable && feels gym belong to a plan)
+router.get("/plans/gym/:gymId", optionalAuth, getGymPlans);  //as plans of user also: route should be clear
 router.put("/plans/:planId", isAuthenticated, isGymOwner, isSubscriptionActive, updatePlan);
 router.get("/name/:id", getPlanNameById); // Route to get plan name by ID
 
@@ -166,7 +168,12 @@ router.post("/plans/reject-cash", isAuthenticated, isGymOwner, isSubscriptionAct
 
 router.get("/plans/user", isAuthenticated, getUserPlans);
 router.get("/userPlans/gym", isAuthenticated, isSubscriptionActive, getPurchasedPlans);
-router.get("/api/transactions", isAuthenticated, isSubscriptionActive, getWalletTransactions);
+router.get("/api/transactions", isAuthenticated, getWalletTransactions);
+import {
+  getMyAttendanceData
+} from "../controllers/attendanceController.js";
+
+router.get("/attendance/my-attendance", isAuthenticated, getMyAttendanceData);
 router.get("/plans/usage/:planId", isAuthenticated, getPlanUsage); //userPlanId (as multiple_samePlan buy allowed)
 
 
@@ -193,6 +200,7 @@ router.get("/gym/:gymId/active-capacity", getActiveCapacity); // 9. Get Active C
 
 // Gym Dashboard Routes
 router.get("/dashboard/stats/:gymId", isAuthenticated, isGymOwner, isSubscriptionActive, getGymDashboardStats);
+router.get("/dashboard/overview/:gymId", isAuthenticated, isGymOwner, isSubscriptionActive, getGymDashboardOverview);
 router.get("/dashboard/revenue/:gymId", isAuthenticated, isGymOwner, isSubscriptionActive, getRevenueAnalytics);
 router.get("/dashboard/members/:gymId", isAuthenticated, isGymOwner, isSubscriptionActive, getMemberAnalytics);
 router.get("/dashboard/members/list/:gymId", isAuthenticated, isGymOwner, isSubscriptionActive, getActiveMemberDetails);

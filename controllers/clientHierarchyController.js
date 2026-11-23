@@ -6,137 +6,24 @@ import {
   ClientCompanyUserGroup,
   ClientCompanyUserPermission,
   ClientCompanyUserGroupPermission,
+  ClientCompanyUserBranchAccess,
+  ClientCompanyUserBranchPermission,
+  GymBranchMaster,
   CompanyMasterRight,
   GlobalMenuMaster
 } from '../models/index.js';
 import { sequelize } from '../database/db.js';
 import { Op } from 'sequelize';
 import sessionService from '../services/sessionService.js';
+import branchContextService from '../services/branchContextService.js';
+import branchMasterService from '../services/branchMasterService.js';
+import { evaluateCompanySubscription } from '../services/companySubscriptionService.js';
 
 /**
- * Helper to build authorized menus tree and permissions for a client user
+ * Helper to build authorized menus tree and permissions for a client user (branch-aware)
  */
-export const resolveClientUserMenus = async (user, company) => {
-  // 1. Fetch Company Master Rights (base company permissions)
-  const companyRights = await CompanyMasterRight.findAll({
-    where: { company_id: user.companyId },
-    raw: true
-  });
-  const companyRightsMap = new Map();
-  companyRights.forEach(cr => companyRightsMap.set(cr.page_id, cr));
-
-  // 2. Fetch Group Permissions
-  let groupPermissions = [];
-  if (user.groupId) {
-    groupPermissions = await ClientCompanyUserGroupPermission.findAll({
-      where: { groupId: user.groupId, companyId: user.companyId },
-      raw: true
-    });
-  }
-  const groupRightsMap = new Map();
-  groupPermissions.forEach(p => groupRightsMap.set(p.page_id || p.pageId, p));
-
-  // 3. Fetch User Specific Overrides
-  const userPermissions = await ClientCompanyUserPermission.findAll({
-    where: { userId: user.id, companyId: user.companyId },
-    raw: true
-  });
-  const userRightsMap = new Map();
-  userPermissions.forEach(p => userRightsMap.set(p.page_id || p.pageId, p));
-
-  // 4. Fetch All Active Menus (is_active: true)
-  const allMenus = await GlobalMenuMaster.findAll({
-    where: { isActive: true },
-    order: [['sort_order', 'ASC'], ['id', 'ASC']]
-  });
-
-  // 5. Compute Effective Rights and Filter Menus
-  const authorizedMenus = [];
-  const effectiveRights = [];
-
-  allMenus.forEach(m => {
-    const cr = companyRightsMap.get(m.id);
-    const gr = groupRightsMap.get(m.id);
-    const ur = userRightsMap.get(m.id);
-
-    // If company has configured rights, company must allow view_right first (unless user is owner and no company rights configured)
-    const companyAllowed = companyRights.length === 0 || (cr && Boolean(cr.view_right));
-
-    let canView = false;
-    let canAdd = false;
-    let canEdit = false;
-    let canExcel = false;
-    let canDelete = false;
-
-    if (user.isCompanyOwner) {
-      // Company Owner gets all allowed company rights, or full rights if company rights not set
-      canView = companyAllowed;
-      canAdd = companyAllowed;
-      canEdit = companyAllowed;
-      canExcel = companyAllowed;
-      canDelete = companyAllowed;
-    } else {
-      // Regular staff resolves user override -> group right
-      canView = ur ? Boolean(ur.viewRight ?? ur.view_right) : (gr ? Boolean(gr.viewRight ?? gr.view_right) : false);
-      canAdd = ur ? Boolean(ur.addRight ?? ur.add_right) : (gr ? Boolean(gr.addRight ?? gr.add_right) : false);
-      canEdit = ur ? Boolean(ur.editRight ?? ur.edit_right) : (gr ? Boolean(gr.editRight ?? gr.edit_right) : false);
-      canExcel = ur ? Boolean(ur.excelRight ?? ur.excel_right) : (gr ? Boolean(gr.excelRight ?? gr.excel_right) : false);
-      canDelete = ur ? Boolean(ur.deleteRight ?? ur.delete_right) : (gr ? Boolean(gr.deleteRight ?? gr.delete_right) : false);
-
-      // Bound by company rights if company permissions exist
-      if (companyRights.length > 0) {
-        canView = canView && Boolean(cr?.view_right);
-        canAdd = canAdd && Boolean(cr?.add_right);
-        canEdit = canEdit && Boolean(cr?.edit_right);
-        canExcel = canExcel && Boolean(cr?.excel_right);
-        canDelete = canDelete && Boolean(cr?.delete_right);
-      }
-    }
-
-    const rightsObj = {
-      pageId: m.id,
-      menuCode: m.menuCode,
-      viewRight: canView,
-      addRight: canAdd,
-      editRight: canEdit,
-      excelRight: canExcel,
-      deleteRight: canDelete
-    };
-    effectiveRights.push(rightsObj);
-
-    if (canView) {
-      authorizedMenus.push({
-        id: m.id,
-        parentId: m.parentId,
-        menuCode: m.menuCode,
-        menuName: m.menuName,
-        menuLabel: m.menuLabel || m.menuName,
-        route: m.route,
-        icon: m.icon,
-        menuType: m.menuType,
-        sortOrder: m.sortOrder,
-        rights: rightsObj
-      });
-    }
-  });
-
-  // 6. Build Nested Tree for sidebar
-  const menuMap = new Map();
-  const tree = [];
-
-  authorizedMenus.forEach(m => {
-    menuMap.set(m.id, { ...m, children: [] });
-  });
-
-  menuMap.forEach(item => {
-    if (item.parentId && menuMap.has(item.parentId)) {
-      menuMap.get(item.parentId).children.push(item);
-    } else {
-      tree.push(item);
-    }
-  });
-
-  return { authorizedMenus: tree, effectiveRights };
+export const resolveClientUserMenus = async (user, company, branchId = null) => {
+  return await branchContextService.resolveClientUserMenusForBranch(user, company, branchId);
 };
 
 /**
@@ -160,7 +47,7 @@ export const clientCompanyUserLogin = catchAsyncErrors(async (req, res, next) =>
     )
   }) || await ClientCompanyUser.findOne({
     where: {
-      [sequelize.Op.or]: [
+      [Op.or]: [
         { loginId: identifier },
         { username: identifier }
       ]
@@ -220,8 +107,20 @@ export const clientCompanyUserLogin = catchAsyncErrors(async (req, res, next) =>
     userGroup = await ClientCompanyUserGroup.findByPk(user.groupId);
   }
 
-  // Resolve menus and permissions
-  const { authorizedMenus, effectiveRights } = await resolveClientUserMenus(user, company);
+  // Resolve branch context + branch-scoped menus and permissions
+  const branchContext = await branchContextService.resolveClientUserBranchContext(
+    user,
+    req.headers['x-branch-id'] || req.body?.branchId || null,
+    { allowFallback: true }
+  );
+
+  const { authorizedMenus, effectiveRights } = await resolveClientUserMenus(
+    user,
+    company,
+    branchContext.activeBranchId
+  );
+
+  const subscription = company ? await evaluateCompanySubscription(company.id) : null;
 
   const userJson = user.toJSON();
   delete userJson.password;
@@ -244,9 +143,27 @@ export const clientCompanyUserLogin = catchAsyncErrors(async (req, res, next) =>
       status: company.status,
       allowSelfServicePortal: company.allowSelfServicePortal,
       client_portal_domains: company.client_portal_domains,
-      bannerJson: company.bannerJson
+      bannerJson: company.bannerJson,
+      current_plan_id: company.current_plan_id,
+      subscription_status: company.subscription_status,
+      subscription_expiry_date: company.subscription_expiry_date
     } : null,
+    subscription,
+    requiresPayment: Boolean(subscription?.requiresPayment),
     group: userGroup,
+    branches: branchContext.availableBranches,
+    activeBranchId: branchContext.activeBranchId,
+    activeBranch: branchContext.activeBranch,
+    canAccessAllBranches: branchContext.canAccessAllBranches,
+    branchMode: branchContext.mode,
+    branch_id: branchContext.activeBranchId,
+    authContext: {
+      available_branches: branchContext.availableBranches,
+      active_branch_id: branchContext.activeBranchId,
+      branch: branchContext.activeBranch,
+      can_access_all_branches: branchContext.canAccessAllBranches,
+      branch_mode: branchContext.mode
+    },
     rights: effectiveRights,
     menus: authorizedMenus
   });
@@ -271,7 +188,19 @@ export const getClientMyProfile = catchAsyncErrors(async (req, res, next) => {
     userGroup = await ClientCompanyUserGroup.findByPk(user.groupId);
   }
 
-  const { authorizedMenus, effectiveRights } = await resolveClientUserMenus(user, company);
+  const branchContext = await branchContextService.resolveClientUserBranchContext(
+    user,
+    req.headers['x-branch-id'] || req.query.branchId || null,
+    { allowFallback: true }
+  );
+
+  const { authorizedMenus, effectiveRights } = await resolveClientUserMenus(
+    user,
+    company,
+    branchContext.activeBranchId
+  );
+
+  const subscription = company ? await evaluateCompanySubscription(company.id) : null;
 
   const userJson = user.toJSON();
   delete userJson.password;
@@ -291,9 +220,26 @@ export const getClientMyProfile = catchAsyncErrors(async (req, res, next) => {
       status: company.status,
       allowSelfServicePortal: company.allowSelfServicePortal,
       client_portal_domains: company.client_portal_domains,
-      bannerJson: company.bannerJson
+      bannerJson: company.bannerJson,
+      current_plan_id: company.current_plan_id,
+      subscription_status: company.subscription_status,
+      subscription_expiry_date: company.subscription_expiry_date
     } : null,
+    subscription,
+    requiresPayment: Boolean(subscription?.requiresPayment),
     group: userGroup,
+    branches: branchContext.availableBranches,
+    activeBranchId: branchContext.activeBranchId,
+    activeBranch: branchContext.activeBranch,
+    canAccessAllBranches: branchContext.canAccessAllBranches,
+    branchMode: branchContext.mode,
+    authContext: {
+      available_branches: branchContext.availableBranches,
+      active_branch_id: branchContext.activeBranchId,
+      branch: branchContext.activeBranch,
+      can_access_all_branches: branchContext.canAccessAllBranches,
+      branch_mode: branchContext.mode
+    },
     rights: effectiveRights,
     menus: authorizedMenus
   });
@@ -576,6 +522,8 @@ export const saveClientGroupRights = catchAsyncErrors(async (req, res, next) => 
     }
   }
 
+  await branchContextService.invalidateBranchPermissionCache(group.companyId);
+
   res.status(200).json({
     success: true,
     message: `Permissions updated successfully for group '${group.group_name}'.`
@@ -583,7 +531,7 @@ export const saveClientGroupRights = catchAsyncErrors(async (req, res, next) => 
 });
 
 /**
- * 3. Create Client Company User (with optional user-specific permissions)
+ * 3. Create Client Company User (with optional user-specific permissions & branch assignments)
  * POST /api/v1/client-company/users
  */
 export const createClientUser = catchAsyncErrors(async (req, res, next) => {
@@ -600,7 +548,9 @@ export const createClientUser = catchAsyncErrors(async (req, res, next) => {
     isCompanyOwner,
     status,
     isActive,
-    permissions
+    permissions,
+    branchAssignments,
+    branchIds
   } = req.body;
 
   // Resolve companyId: either from payload, or from logged-in user context
@@ -649,6 +599,28 @@ export const createClientUser = catchAsyncErrors(async (req, res, next) => {
     await ClientCompanyUserPermission.bulkCreate(userPermRows);
   }
 
+  // Assign branches for non-owner staff
+  if (!newUser.isCompanyOwner) {
+    let resolvedAssignments = Array.isArray(branchAssignments) && branchAssignments.length > 0
+      ? branchAssignments
+      : (Array.isArray(branchIds) && branchIds.length > 0
+          ? branchIds.map((bid, idx) => ({ branchId: bid, isDefault: idx === 0 }))
+          : null);
+
+    if (!resolvedAssignments) {
+      const defaultBranch = req.branchContext?.mode === 'SINGLE' && req.branchContext.activeBranchId
+        ? { id: req.branchContext.activeBranchId }
+        : await branchContextService.ensureDefaultMainBranch(companyId);
+      if (defaultBranch?.id) {
+        resolvedAssignments = [{ branchId: defaultBranch.id, isDefault: true }];
+      }
+    }
+
+    if (resolvedAssignments && resolvedAssignments.length > 0) {
+      await branchMasterService.saveUserBranchAssignments(companyId, newUser.id, resolvedAssignments, req.user);
+    }
+  }
+
   const userJson = newUser.toJSON();
   delete userJson.password;
 
@@ -660,13 +632,8 @@ export const createClientUser = catchAsyncErrors(async (req, res, next) => {
 });
 
 /**
- * 4. Get All Users of a Client Company (Hierarchy Aware)
+ * 4. Get All Users of a Client Company (Hierarchy & Branch Aware)
  * GET /api/v1/client-company/users
- * 
- * Hierarchy Rules:
- * - isCompanyOwner === true: Can see ALL company users OTHER THAN themselves (self excluded).
- * - Regular Staff/Manager: Can see ONLY the users in their downstream hierarchy (created by them cr_usr or reporting to them manager_id).
- * - SuperAdmin: Can see all company users.
  */
 export const getClientCompanyUsers = catchAsyncErrors(async (req, res, next) => {
   const companyId = req.query.companyId || req.user?.companyId || req.authContext?.company_id;
@@ -694,13 +661,9 @@ export const getClientCompanyUsers = catchAsyncErrors(async (req, res, next) => 
     // 2. Regular User/Staff: sees only users down in their hierarchy (created by them or managed by them)
     const [subordinates] = await sequelize.query(`
       WITH RECURSIVE subordinate_users AS (
-        -- Directly created or managed by this user
         SELECT id FROM client_company_user 
         WHERE (cr_usr = :userId OR manager_id = :userId) AND company_id = :companyId
-        
         UNION
-        
-        -- Downstream chain
         SELECT c.id FROM client_company_user c
         INNER JOIN subordinate_users s ON (s.id = c.manager_id OR s.id = c.cr_usr)
         WHERE c.company_id = :companyId
@@ -724,21 +687,71 @@ export const getClientCompanyUsers = catchAsyncErrors(async (req, res, next) => 
     where.id = { [Op.in]: subordinateIds };
   }
 
+  // Optional branchId filter (?branchId=...)
+  if (req.query.branchId && req.query.branchId !== 'all' && req.query.branchId !== 'ALL' && !isNaN(Number(req.query.branchId))) {
+    const branchUserAccess = await ClientCompanyUserBranchAccess.findAll({
+      where: { companyId, branchId: Number(req.query.branchId), isActive: true },
+      attributes: ['userId'],
+      raw: true
+    });
+    const branchUserIds = new Set(branchUserAccess.map(a => Number(a.userId)));
+    if (where.id && where.id[Op.in]) {
+      where.id = { [Op.in]: where.id[Op.in].filter(id => branchUserIds.has(Number(id))) };
+    } else if (where.id && where.id[Op.ne]) {
+      where.id = { [Op.in]: Array.from(branchUserIds).filter(id => id !== Number(where.id[Op.ne])) };
+    } else {
+      where.id = { [Op.in]: Array.from(branchUserIds) };
+    }
+  }
+
   const users = await ClientCompanyUser.findAll({
     where,
     attributes: { exclude: ['password'] },
     order: [['id', 'DESC']]
   });
 
+  const userIds = users.map(u => u.id);
+  const accessRows = userIds.length > 0
+    ? await ClientCompanyUserBranchAccess.findAll({
+        where: { companyId, userId: { [Op.in]: userIds }, isActive: true },
+        include: [
+          { model: GymBranchMaster, as: 'branch', attributes: ['id', 'branchCode', 'branchName', 'isMainBranch', 'status'] },
+          { model: ClientCompanyUserGroup, as: 'branchGroup', attributes: ['id', 'group_name'], required: false }
+        ],
+        order: [['isDefault', 'DESC'], ['branchId', 'ASC']]
+      })
+    : [];
+
+  const branchAccessMap = new Map();
+  accessRows.forEach(a => {
+    const list = branchAccessMap.get(a.userId) || [];
+    list.push({
+      branchId: a.branchId,
+      branchCode: a.branch?.branchCode,
+      branchName: a.branch?.branchName,
+      isMainBranch: a.branch?.isMainBranch,
+      isDefault: a.isDefault,
+      branchGroupId: a.branchGroupId,
+      branchGroupName: a.branchGroup?.group_name || null
+    });
+    branchAccessMap.set(a.userId, list);
+  });
+
+  const enrichedUsers = users.map(u => {
+    const json = u.toJSON();
+    json.assignedBranches = branchAccessMap.get(u.id) || [];
+    return json;
+  });
+
   res.status(200).json({
     success: true,
-    count: users.length,
-    users
+    count: enrichedUsers.length,
+    users: enrichedUsers
   });
 });
 
 /**
- * 5. Get Single Client User Details (with Group and Permissions)
+ * 5. Get Single Client User Details (with Group, Permissions & Branch Assignments)
  * GET /api/v1/client-company/users/:id
  */
 export const getClientCompanyUserById = catchAsyncErrors(async (req, res, next) => {
@@ -762,17 +775,39 @@ export const getClientCompanyUserById = catchAsyncErrors(async (req, res, next) 
     });
   }
 
-  const userPermissions = await ClientCompanyUserPermission.findAll({
-    where: { userId: user.id, companyId: user.companyId },
-    raw: true
-  });
+  const [userPermissions, branchAccessRows] = await Promise.all([
+    ClientCompanyUserPermission.findAll({
+      where: { userId: user.id, companyId: user.companyId },
+      raw: true
+    }),
+    ClientCompanyUserBranchAccess.findAll({
+      where: { userId: user.id, companyId: user.companyId, isActive: true },
+      include: [
+        { model: GymBranchMaster, as: 'branch', attributes: ['id', 'branchCode', 'branchName', 'isMainBranch'] },
+        { model: ClientCompanyUserGroup, as: 'branchGroup', attributes: ['id', 'group_name'], required: false }
+      ],
+      order: [['isDefault', 'DESC'], ['branchId', 'ASC']]
+    })
+  ]);
+
+  const userJson = user.toJSON();
+  userJson.assignedBranches = branchAccessRows.map(a => ({
+    branchId: a.branchId,
+    branchCode: a.branch?.branchCode,
+    branchName: a.branch?.branchName,
+    isMainBranch: a.branch?.isMainBranch,
+    isDefault: a.isDefault,
+    branchGroupId: a.branchGroupId,
+    branchGroupName: a.branchGroup?.group_name || null
+  }));
 
   res.status(200).json({
     success: true,
-    user,
+    user: userJson,
     group,
     groupPermissions,
-    userPermissions
+    userPermissions,
+    assignedBranches: userJson.assignedBranches
   });
 });
 
@@ -782,7 +817,7 @@ export const getClientCompanyUserById = catchAsyncErrors(async (req, res, next) 
  */
 export const updateClientUser = catchAsyncErrors(async (req, res, next) => {
   const { id } = req.params;
-  const { name, phone, groupId, managerId, status, password, permissions } = req.body;
+  const { name, phone, groupId, managerId, status, password, permissions, branchAssignments, branchIds } = req.body;
 
   const user = await ClientCompanyUser.findByPk(id);
   if (!user) {
@@ -817,6 +852,17 @@ export const updateClientUser = catchAsyncErrors(async (req, res, next) => {
     }
   }
 
+  if (!user.isCompanyOwner && (Array.isArray(branchAssignments) || Array.isArray(branchIds))) {
+    const assignments = Array.isArray(branchAssignments)
+      ? branchAssignments
+      : branchIds.map((bid, idx) => ({ branchId: bid, isDefault: idx === 0 }));
+    if (assignments.length > 0) {
+      await branchMasterService.saveUserBranchAssignments(user.companyId, user.id, assignments, req.user);
+    }
+  }
+
+  await branchContextService.invalidateBranchPermissionCache(user.companyId, user.id);
+
   const userJson = user.toJSON();
   delete userJson.password;
 
@@ -843,8 +889,12 @@ export const deleteClientUser = catchAsyncErrors(async (req, res, next) => {
     return next(new ErrorHandler("Company owner account cannot be deleted.", 403));
   }
 
-  // Delete user-level permission overrides first
+  // Delete user-level permission overrides & branch access first
+  await ClientCompanyUserBranchPermission.destroy({ where: { userId: id } });
+  await ClientCompanyUserBranchAccess.destroy({ where: { userId: id } });
   await ClientCompanyUserPermission.destroy({ where: { userId: id } });
+
+  await branchContextService.invalidateBranchPermissionCache(user.companyId, user.id);
 
   // Delete user
   await user.destroy();
@@ -1018,6 +1068,8 @@ export const saveClientUserRights = catchAsyncErrors(async (req, res, next) => {
     }
   }
 
+  await branchContextService.invalidateBranchPermissionCache(user.companyId, user.id);
+
   res.status(200).json({
     success: true,
     message: `User permissions updated successfully for '${user.name}'.`
@@ -1030,6 +1082,7 @@ export const saveClientUserRights = catchAsyncErrors(async (req, res, next) => {
  */
 export const removeClientUserRight = catchAsyncErrors(async (req, res, next) => {
   const { userId, pageId } = req.params;
+  const user = await ClientCompanyUser.findByPk(userId);
 
   const deleted = await ClientCompanyUserPermission.destroy({
     where: { userId, pageId }
@@ -1037,6 +1090,10 @@ export const removeClientUserRight = catchAsyncErrors(async (req, res, next) => 
 
   if (!deleted) {
     return next(new ErrorHandler("No override permission found for this page on this user.", 404));
+  }
+
+  if (user) {
+    await branchContextService.invalidateBranchPermissionCache(user.companyId, user.id);
   }
 
   res.status(200).json({

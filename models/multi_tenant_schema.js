@@ -11,7 +11,6 @@ export const GymMaster = sequelize.define('GymMaster', {
   phone: { type: DataTypes.STRING(50) },
   logoUrl: { type: DataTypes.TEXT, field: 'logo_url' },
   ownerId: { type: DataTypes.INTEGER, allowNull: true, field: 'owner_id' },
-  subscriptionPlanId: { type: DataTypes.INTEGER, field: 'subscription_plan_id' },
   status: { type: DataTypes.STRING(50), defaultValue: 'active' }
 }, {
   tableName: 'gym_master',
@@ -24,19 +23,29 @@ export const GymMaster = sequelize.define('GymMaster', {
 export const GymBranchMaster = sequelize.define('GymBranchMaster', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   gymId: { type: DataTypes.INTEGER, allowNull: false, field: 'gym_id' },
+  companyId: { type: DataTypes.INTEGER, allowNull: true, field: 'company_id' },
   branchCode: { type: DataTypes.STRING(50), allowNull: false, field: 'branch_code' },
   branchName: { type: DataTypes.STRING(255), allowNull: false, field: 'branch_name' },
-  address: { type: DataTypes.TEXT, allowNull: false },
+  isMainBranch: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'is_main_branch' },
+  managerUserId: { type: DataTypes.INTEGER, allowNull: true, field: 'manager_user_id' },
+  address: { type: DataTypes.TEXT, allowNull: false, defaultValue: '' },
   city: { type: DataTypes.STRING(100) },
+  state: { type: DataTypes.STRING(100) },
+  country: { type: DataTypes.STRING(100), defaultValue: 'India' },
   pincode: { type: DataTypes.STRING(20) },
   latitude: { type: DataTypes.DOUBLE },
   longitude: { type: DataTypes.DOUBLE },
   phone: { type: DataTypes.STRING(50) },
   contactEmail: { type: DataTypes.STRING(255), field: 'contact_email' },
+  gstin: { type: DataTypes.STRING(32) },
+  invoicePrefix: { type: DataTypes.STRING(20), field: 'invoice_prefix' },
+  timezone: { type: DataTypes.STRING(64), defaultValue: 'Asia/Kolkata' },
   capacity: { type: DataTypes.INTEGER, defaultValue: 50 },
   openTime: { type: DataTypes.STRING(20), defaultValue: '06:00', field: 'open_time' },
   closeTime: { type: DataTypes.STRING(20), defaultValue: '22:00', field: 'close_time' },
-  status: { type: DataTypes.STRING(50), defaultValue: 'active' }
+  status: { type: DataTypes.STRING(50), defaultValue: 'active' },
+  createdBy: { type: DataTypes.INTEGER, allowNull: true, field: 'created_by' },
+  updatedBy: { type: DataTypes.INTEGER, allowNull: true, field: 'updated_by' }
 }, {
   tableName: 'gym_branch_master',
   timestamps: true,
@@ -49,6 +58,7 @@ export const GymUser = sequelize.define('GymUser', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   userId: { type: DataTypes.INTEGER, allowNull: false, field: 'user_id' },
   gymId: { type: DataTypes.INTEGER, allowNull: false, field: 'gym_id' },
+  branchId: { type: DataTypes.INTEGER, allowNull: true, field: 'branch_id' },
   userType: { type: DataTypes.STRING(50), defaultValue: 'MEMBER', field: 'user_type' },
   status: { type: DataTypes.STRING(50), defaultValue: 'active' },
   joinedAt: { type: DataTypes.DATE, defaultValue: DataTypes.NOW, field: 'joined_at' }
@@ -150,26 +160,7 @@ export const GymPermission = sequelize.define('GymPermission', {
   updatedAt: 'updated_at'
 });
 
-// 10. Subscription Plan
-export const SubscriptionPlan = sequelize.define('SubscriptionPlan', {
-  id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
-  planCode: { type: DataTypes.STRING(50), allowNull: false, unique: true, field: 'plan_code' },
-  planName: { type: DataTypes.STRING(100), allowNull: false, field: 'plan_name' },
-  description: { type: DataTypes.TEXT },
-  price: { type: DataTypes.DECIMAL(10, 2), defaultValue: 0.00 },
-  billingCycle: { type: DataTypes.STRING(20), defaultValue: 'monthly', field: 'billing_cycle' },
-  maxBranches: { type: DataTypes.INTEGER, defaultValue: 1, field: 'max_branches' },
-  maxMembers: { type: DataTypes.INTEGER, defaultValue: 100, field: 'max_members' },
-  features: { type: DataTypes.JSONB, defaultValue: {} },
-  isActive: { type: DataTypes.BOOLEAN, defaultValue: true, field: 'is_active' }
-}, {
-  tableName: 'subscription_plan',
-  timestamps: true,
-  createdAt: 'created_at',
-  updatedAt: 'updated_at'
-});
-
-// 11. Client Menu Master
+// 10. Client Menu Master
 export const ClientMenuMaster = sequelize.define('ClientMenuMaster', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   parentId: { type: DataTypes.INTEGER, allowNull: true, field: 'parent_id' },

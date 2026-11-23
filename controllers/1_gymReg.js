@@ -1,5 +1,6 @@
 import { catchAsyncErrors } from "../middlewares/catchAsyncErrors.js";
 import * as gymService from "../services/gymService.js";
+import branchContextService from "../services/branchContextService.js";
 
 export const registerGym = catchAsyncErrors(async (req, res, next) => {
   console.log("📩 Received Gym Registration Request:", req.body);
@@ -72,19 +73,35 @@ export const addUpdateVerificationDocuments = catchAsyncErrors(async (req, res, 
 });
 
 export const createGymAnnouncement = catchAsyncErrors(async (req, res, next) => {
-  const announcement = await gymService.createGymAnnouncementService(req.user.id, req.body.message);
+  const branchId = (req.isClientCompanyUser || req.user?.role === 'GymOwner')
+    ? await branchContextService.resolveWriteBranchId(req, req.body?.branchId, { requireConcreteForAll: false })
+    : (req.body?.branchId || null);
+  const announcement = await gymService.createGymAnnouncementService(req.user, req.body.message, {
+    branchId,
+    isClientCompanyUser: Boolean(req.isClientCompanyUser)
+  });
 
   res.status(201).json({ success: true, announcement });
 });
 
 export const getUserAnnouncementsByGym = catchAsyncErrors(async (req, res, next) => {
-  const announcements = await gymService.getUserAnnouncementsByGymService(req.user);
+  const branchWhere = (req.isClientCompanyUser || req.user?.role === 'GymOwner')
+    ? await branchContextService.buildBranchWhere(req, {
+        column: 'branchId',
+        explicitBranchId: req.query.branchId
+      })
+    : {};
+  const announcements = await gymService.getUserAnnouncementsByGymService(
+    req.user,
+    branchWhere.branchId || null,
+    { isClientCompanyUser: Boolean(req.isClientCompanyUser) }
+  );
 
   res.status(200).json({ success: true, announcements });
 });
 
 export const deleteGymAnnouncement = catchAsyncErrors(async (req, res, next) => {
-  await gymService.deleteGymAnnouncementService(req.params.announcementId, req.user.id);
+  await gymService.deleteGymAnnouncementService(req.params.announcementId, req.user, req);
 
   res.status(200).json({ success: true, message: "Announcement deleted" });
 });

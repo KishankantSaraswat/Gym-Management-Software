@@ -103,12 +103,9 @@ class MasterAuthzService {
         gm."email",
         gm."phone",
         gm."owner_id",
-        sp."id" as "sub_plan_id",
-        COALESCE(sp."plan_code", 'BASIC') as "sub_plan_code",
-        COALESCE(sp."plan_name", 'Basic Plan') as "sub_plan_name",
-        COALESCE(sp."features", '{}'::jsonb) as "sub_features"
+        'BASIC' as "sub_plan_code",
+        'Basic Plan' as "sub_features"
       FROM "gym_master" gm
-      LEFT JOIN "subscription_plan" sp ON sp."id" = gm."subscription_plan_id"
       WHERE gm."id" = :activeGymId
     `, { replacements: { activeGymId } });
 

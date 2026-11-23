@@ -25,6 +25,7 @@ export const sendToken = async (user, statusCode, message, res, optionsOverride 
     };
 
     const userData = user.toJSON ? user.toJSON() : { ...user };
+    userData._id = user._id || user.id;
     delete userData.password;
     delete userData.tempPassword;
     delete userData.resetPasswordToken;
@@ -42,11 +43,38 @@ export const sendToken = async (user, statusCode, message, res, optionsOverride 
         newValue: { session_id: sessionId, user_id: user.id }
     });
 
+    const resolvedGymId = optionsOverride.gymId || null;
+    const resolvedBranchId = optionsOverride.branchId || null;
+
+    if (resolvedGymId) {
+        userData.gymId = resolvedGymId;
+        userData.gym_id = resolvedGymId;
+    }
+
+    // If minimal response is requested (only user_id, session_id, token)
+    if (optionsOverride.minimal) {
+        return res.status(statusCode)
+            .cookie("gymshood_token", token, cookieOptions)
+            .json({
+                success: true,
+                message,
+                user_id: user.id,
+                session_id: sessionId,
+                token,
+                gymId: resolvedGymId,
+                gym_id: resolvedGymId
+            });
+    }
+
     res.status(statusCode)
         .cookie("gymshood_token", token, cookieOptions)
         .json({
             success: true,
             user: userData,
+            gymId: resolvedGymId,
+            gym_id: resolvedGymId,
+            branchId: resolvedBranchId,
+            branch_id: resolvedBranchId,
             message,
             token,
             session_id: sessionId

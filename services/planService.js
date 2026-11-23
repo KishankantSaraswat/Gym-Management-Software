@@ -1,14 +1,14 @@
 import * as planRepository from "../repositories/planRepository.js";
 import ErrorHandler from "../middlewares/errorMiddlewares.js";
 
-export const createPlan = async (gymId, ownerId, planData) => {
-  const gym = await planRepository.findVerifiedGymByOwner(gymId, ownerId);
+export const createPlan = async (gymId, ownerId, planData, branchId = null, isClientCompanyUser = false) => {
+  const gym = await planRepository.findVerifiedGymByOwner(gymId, ownerId, isClientCompanyUser);
 
   if (!gym) {
     throw new ErrorHandler("Gym not found, unauthorized, or not verified", 404);
   }
 
-  if (gym.ownerId !== ownerId) {
+  if (!isClientCompanyUser && gym.ownerId !== ownerId) {
     throw new ErrorHandler("Not authorized to create plans for this gym", 403);
   }
 
@@ -28,6 +28,7 @@ export const createPlan = async (gymId, ownerId, planData) => {
   const newPlanData = {
     ...planData,
     gymId,
+    branchId: branchId || planData.branchId || null,
     isActive: true,
     maxExpiryFactor
   };
@@ -35,8 +36,12 @@ export const createPlan = async (gymId, ownerId, planData) => {
   return await planRepository.createPlan(newPlanData);
 };
 
-export const getGymPlans = async (gymId) => {
-  return await planRepository.findActivePlansByGym(gymId);
+export const getGymPlans = async (gymId, branchWhere = {}) => {
+  return await planRepository.findActivePlansByGym(gymId, branchWhere);
+};
+
+export const getPlanRecordById = async (planId) => {
+  return await planRepository.findPlanById(planId);
 };
 
 export const getPlanNameById = async (planId) => {
@@ -53,9 +58,9 @@ export const getPlanNameById = async (planId) => {
   return plan.name;
 };
 
-export const getGymPlansAdminView = async (gymId, user) => {
-  if (user.role === 'Admin') {
-    return await planRepository.findAllPlansByGym(gymId);
+export const getGymPlansAdminView = async (gymId, user, branchWhere = {}) => {
+  if (user.role === 'Admin' || user.companyId) {
+    return await planRepository.findAllPlansByGym(gymId, branchWhere);
   }
 
   const gym = await planRepository.findGymByOwner(gymId, user.id);
@@ -64,18 +69,20 @@ export const getGymPlansAdminView = async (gymId, user) => {
     throw new ErrorHandler("Gym not found or not authorized", 404);
   }
 
-  return await planRepository.findAllPlansByGym(gymId);
+  return await planRepository.findAllPlansByGym(gymId, branchWhere);
 };
 
-export const updatePlan = async (planId, userId, updateData) => {
+export const updatePlan = async (planId, userId, updateData, isClientCompanyUser = false) => {
   const plan = await planRepository.findPlanById(planId);
   if (!plan) {
     throw new ErrorHandler("Plan not found", 404);
   }
 
-  const gym = await planRepository.findGymById(plan.gymId);
-  if (!gym || gym.ownerId !== userId) {
-    throw new ErrorHandler("Not authorized to modify this plan", 403);
+  if (!isClientCompanyUser) {
+    const gym = await planRepository.findGymById(plan.gymId);
+    if (!gym || gym.ownerId !== userId) {
+      throw new ErrorHandler("Not authorized to modify this plan", 403);
+    }
   }
 
   return await planRepository.updatePlanRecord(plan, updateData);
@@ -86,12 +93,16 @@ export const getUserPlans = async (userId) => {
   return await planRepository.findUserPlans(userId);
 };
 
-export const getPurchasedPlans = async (ownerId) => {
-  const gym = await planRepository.findGymByOwnerId(ownerId);
-  if (!gym) {
-    throw new ErrorHandler("Gym not found for this owner", 404);
+export const getPurchasedPlans = async (ownerId, targetGymId = null) => {
+  let gymId = targetGymId;
+  if (!gymId) {
+    const gym = await planRepository.findGymByOwnerId(ownerId);
+    if (!gym) {
+      throw new ErrorHandler("Gym not found for this owner", 404);
+    }
+    gymId = gym.id;
   }
-  return await planRepository.findPurchasedPlans(gym.id);
+  return await planRepository.findPurchasedPlans(gymId);
 };
 
 export const getPlanUsage = async (planId, userId) => {

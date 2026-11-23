@@ -2,6 +2,9 @@ import { sequelize } from '../database/db.js';
 import paymentRepository from '../repositories/paymentRepository.js';
 import * as planRepository from '../repositories/planRepository.js';
 import { createRazorpayInstance } from "../config/razorpay.config.js";
+import dynamicPaymentService from './dynamicPayment.service.js';
+import * as paymentRepo from '../repositories/paymentGatewayRepository.js';
+import { sendNotification } from './notification.service.js';
 import crypto from "crypto";
 import { User } from "../models/index.js";
 import { sendEmail } from "../utils/sendEmail.js";
@@ -14,43 +17,98 @@ const getRazorpay = () => {
   return razorpayInstance;
 };
 
+/**
+ * Helper to compute total days and factor from a plan.
+ * Follows existing convention:
+ * 1) plan.validity if > 0
+ * 2) planType: '1 day' -> 1, '7 days' -> 7, '15 days' -> 15, '1 month'/'monthly' -> 30
+ * 3) fallback -> 1 day
+ */
+export const calculatePlanDurationDays = (plan) => {
+  if (plan.validity && plan.validity > 0) {
+    return Number(plan.validity);
+  }
+  const normalizedType = plan.planType ? plan.planType.trim().toLowerCase() : "";
+  if (normalizedType === "1 day") return 1;
+  if (normalizedType === "7 days") return 7;
+  if (normalizedType === "15 days") return 15;
+  if (normalizedType === "1 month" || normalizedType === "monthly") return 30;
+  return 1;
+};
+
 class PaymentService {
+  /**
+   * 1. PURCHASE INITIATION
+   * Validates membership rules:
+   * - No active membership: allowed (new purchase)
+   * - Active membership + same planId: allowed (renewal)
+   * - Active membership + different planId: rejected
+   */
   async purchasePlan(userId, planId, paymentMode) {
     const plan = await planRepository.findPlanById(planId, null, ['gym']);
     if (!plan || !plan.isActive) throw new Error("Plan not found or inactive");
-    if (!plan.gym || !plan.gym.isVerified) throw new Error("Associated gym is not verified");
+
+    const gym = plan.gym || await planRepository.findGymById(plan.gymId);
+    if (!gym) throw new Error("Gym not found");
+    if (!gym.isVerified) throw new Error("Associated gym is not verified");
+
+    // Clean up expired plans status for user first
+    await planRepository.updateUserPlanExpiryStatus(userId);
+
+    // Check for existing active membership in this gym
+    const activeMembership = await planRepository.findActiveUserPlan(userId, plan.gymId);
+    let isRenewal = false;
+    let existingUserPlanId = null;
+
+    if (activeMembership) {
+      if (Number(activeMembership.planId) !== Number(plan.id)) {
+        throw new Error("You already have an active membership with a different plan. You can only renew your current plan.");
+      }
+      isRenewal = true;
+      existingUserPlanId = activeMembership.id;
+    }
 
     const discountedPrice = Math.round(plan.price * (1 - plan.discountPercent / 100));
-    const gym = await planRepository.findGymById(plan.gymId);
-    if (!gym) throw new Error("Gym not found");
-
-    const receiptId = `plan_${planId.toString().substring(18, 24)}_${Date.now().toString().substring(6)}`;
+    const receiptId = `plan_${planId}_${Date.now()}`.slice(0, 40);
 
     return await sequelize.transaction(async (t) => {
+      // Free plan flow (discountedPrice === 0)
       if (discountedPrice === 0) {
-        let factor = 1;
-        let totalDays = 0;
-        const normalizedType = plan.planType ? plan.planType.trim().toLowerCase() : "";
+        // Concurrency lock: re-fetch active membership inside transaction with lock
+        const lockedActive = await planRepository.findActiveUserPlan(userId, plan.gymId, t, t.LOCK.UPDATE);
 
-        if (plan.validity && plan.validity > 0) {
-          totalDays = plan.validity;
-          factor = plan.validity;
-        } else if (normalizedType === "1 day") {
-          totalDays = 1;
-        } else if (normalizedType === "7 days") {
-          factor = 7;
-          totalDays = 7;
-        } else if (normalizedType === "15 days") {
-          factor = 15;
-          totalDays = 15;
-        } else if (normalizedType === "1 month" || normalizedType === "monthly") {
-          factor = 30;
-          totalDays = 30;
-        } else {
-          totalDays = 1;
+        if (lockedActive) {
+          if (Number(lockedActive.planId) !== Number(plan.id)) {
+            throw new Error("You already have an active membership with a different plan. You can only renew your current plan.");
+          }
+          // Renew existing active membership
+          const additionalDays = calculatePlanDurationDays(plan);
+          const currentExpiry = new Date(lockedActive.maxExpiryDate);
+          const baseDate = currentExpiry > new Date() ? currentExpiry : new Date();
+          const newExpiryDate = new Date(baseDate.getTime() + additionalDays * 24 * 60 * 60 * 1000);
+
+          lockedActive.maxExpiryDate = newExpiryDate;
+          lockedActive.totalDays = (lockedActive.totalDays || 0) + additionalDays;
+          lockedActive.isExpired = false;
+          await planRepository.updateUserPlan(lockedActive, t);
+
+          return {
+            isFree: true,
+            isRenewal: true,
+            userPlan: lockedActive,
+            userPlanId: lockedActive.id,
+            walletTransactionId: null,
+            discountedPrice: 0,
+            isCash: false,
+            message: "Free plan renewed successfully"
+          };
         }
 
+        // New membership creation
+        const totalDays = calculatePlanDurationDays(plan);
         const purchaseDate = new Date();
+        const maxExpiryDate = new Date(purchaseDate.getTime() + totalDays * 24 * 60 * 60 * 1000);
+
         const userPlan = await planRepository.createUserPlan({
           userId,
           gymId: gym.id,
@@ -58,13 +116,14 @@ class PaymentService {
           amountDeducted: 0,
           totalDays,
           purchaseDate,
-          maxExpiryDate: new Date(purchaseDate.getTime() + factor * 24 * 60 * 60 * 1000),
+          maxExpiryDate,
           perDayCost: 0,
-          planDuration: plan.duration
+          planDuration: plan.duration || 1
         }, t);
 
         return {
           isFree: true,
+          isRenewal: false,
           userPlan,
           userPlanId: userPlan.id,
           walletTransactionId: null,
@@ -76,21 +135,53 @@ class PaymentService {
 
       let order;
       let status = 'Pending';
+      let gatewayResult = null;
+      let paymentAccount = null;
 
       if (paymentMode === 'cash') {
         status = 'Pending Approval';
       } else {
-        const orderOptions = {
+        // Resolve Payment Account dynamically for this Gym / Company
+        paymentAccount = await dynamicPaymentService.resolvePaymentAccountForGym(plan.gymId);
+
+        const user = await User.findByPk(userId);
+        gatewayResult = await dynamicPaymentService.initiatePayment(paymentAccount, {
+          orderNo: receiptId,
+          amount: discountedPrice,
+          currency: "INR",
+          customerId: userId.toString(),
+          customerName: user?.name || "Member",
+          customerPhone: user?.phone || "9999999999",
+          customerEmail: user?.email || "member@gymshood.com",
+          productName: `Gym Plan - ${plan.name}`,
+          gymId: plan.gymId,
+          returnUrl: `${process.env.FRONTEND_URL || 'https://gymshood.com'}/payment/status`
+        });
+
+        const gatewayOrderId = gatewayResult.gatewayOrderId || `ORD_${receiptId}`;
+
+        // Construct response compatible with both native mobile checkout and web SDKs
+        order = {
+          id: gatewayOrderId,
+          entity: "order",
           amount: discountedPrice * 100,
+          amount_paid: 0,
+          amount_due: discountedPrice * 100,
           currency: "INR",
           receipt: receiptId,
+          status: "created",
+          attempts: 0,
           notes: {
             userId: userId.toString(),
             planId: planId.toString(),
-            gymId: plan.gymId.toString()
-          }
+            gymId: plan.gymId.toString(),
+            isRenewal: isRenewal ? "true" : "false",
+            existingUserPlanId: existingUserPlanId ? existingUserPlanId.toString() : "",
+            paymentAccountId: paymentAccount.id.toString(),
+            provider: gatewayResult.provider
+          },
+          created_at: Math.floor(Date.now() / 1000)
         };
-        order = await getRazorpay().orders.create(orderOptions);
       }
 
       const walletTransaction = await paymentRepository.createWalletTransaction({
@@ -99,10 +190,17 @@ class PaymentService {
         type: 'Debit',
         status: status,
         razorpayOrderId: order ? order.id : `CASH_${receiptId}`,
-        reason: `Purchase of ${plan.name} plan`,
+        reason: isRenewal ? `Renewal of ${plan.name} plan` : `Purchase of ${plan.name} plan`,
         metadata: {
           planId: plan.id,
-          gymId: plan.gymId
+          gymId: plan.gymId,
+          isRenewal: isRenewal,
+          existingUserPlanId: existingUserPlanId,
+          paymentAccountId: paymentAccount ? paymentAccount.id : null,
+          provider: gatewayResult ? gatewayResult.provider : null,
+          paymentSessionId: gatewayResult ? gatewayResult.paymentSessionId : null,
+          paymentLink: gatewayResult ? gatewayResult.paymentLink : null,
+          qrCode: gatewayResult ? gatewayResult.qrCode : null
         }
       }, t);
 
@@ -110,111 +208,208 @@ class PaymentService {
         order,
         walletTransactionId: walletTransaction.id,
         isCash: paymentMode === 'cash',
+        isRenewal: isRenewal,
         discountedPrice,
-        message: paymentMode === 'cash' ? "Cash payment request sent for approval" : undefined
+        provider: gatewayResult ? gatewayResult.provider : 'offline',
+        accountName: paymentAccount ? paymentAccount.name : null,
+        key: paymentAccount?.apiKey || paymentAccount?.appId || process.env.RAZORPAY_KEY_ID,
+        payment_session_id: gatewayResult ? gatewayResult.paymentSessionId : null,
+        paymentSessionId: gatewayResult ? gatewayResult.paymentSessionId : null,
+        paymentLink: gatewayResult ? gatewayResult.paymentLink : null,
+        qrCode: gatewayResult ? gatewayResult.qrCode : null,
+        message: paymentMode === 'cash' 
+          ? (isRenewal ? "Cash renewal request sent for approval" : "Cash payment request sent for approval")
+          : undefined
       };
     });
   }
 
+  /**
+   * 2. ONLINE PAYMENT VERIFICATION
+   * Revalidates membership state and idempotency.
+   * If already processed, returns idempotent success.
+   * If renewal, extends existing membership without creating another active record.
+   */
   async verifyPlanPayment(userId, paymentData) {
-    const { razorpay_order_id, razorpay_payment_id, razorpay_signature, walletTransactionId } = paymentData;
+    const {
+      razorpay_order_id,
+      razorpay_payment_id,
+      razorpay_signature,
+      gateway_order_id,
+      gateway_payment_id,
+      gateway_signature,
+      transaction_id,
+      transaction_no,
+      walletTransactionId
+    } = paymentData;
 
-    const generatedSignature = crypto
-      .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-      .update(razorpay_order_id + "|" + razorpay_payment_id)
-      .digest("hex");
-
-    if (generatedSignature !== razorpay_signature) {
-      throw new Error("Payment verification failed - Invalid signature");
-    }
+    const orderId = razorpay_order_id || gateway_order_id;
+    const paymentId = razorpay_payment_id || gateway_payment_id;
+    const signature = razorpay_signature || gateway_signature;
 
     let walletTransaction;
     try {
       return await sequelize.transaction(async (t) => {
-        walletTransaction = await paymentRepository.findWalletTransaction({
-          id: walletTransactionId,
-          userId,
-          razorpayOrderId: razorpay_order_id,
-          status: 'Pending'
-        }, t);
+        // Idempotency check: find transaction with row lock
+        const searchCriteria = {};
+        if (walletTransactionId) searchCriteria.id = walletTransactionId;
+        if (orderId) searchCriteria.razorpayOrderId = orderId;
+        if (userId) searchCriteria.userId = userId;
+
+        walletTransaction = await paymentRepository.findWalletTransaction(searchCriteria, t);
+
+        if (!walletTransaction && walletTransactionId) {
+          walletTransaction = await paymentRepository.findWalletTransaction({ id: walletTransactionId }, t);
+        }
 
         if (!walletTransaction) {
-          throw new Error("Transaction not found or already processed");
+          throw new Error("Transaction not found");
         }
 
-        const order = await getRazorpay().orders.fetch(razorpay_order_id);
-        const orderNotes = order.notes;
-
-        let gymId;
-        if (typeof orderNotes.gymId === 'string') {
-          gymId = parseInt(orderNotes.gymId);
-        } else {
-          throw new Error('Invalid gymId format');
+        // If already completed, return idempotent success
+        if (walletTransaction.status === 'Completed') {
+          const userPlanId = walletTransaction.metadata?.userPlanId || walletTransaction.metadata?.existingUserPlanId;
+          const existingPlan = userPlanId ? await planRepository.findUserPlanById(userPlanId, t) : null;
+          return {
+            userPlan: existingPlan,
+            amount: walletTransaction.amount,
+            message: "Payment already verified"
+          };
         }
 
-        if (isNaN(gymId)) {
-          throw new Error('Invalid gymId format');
+        if (walletTransaction.status !== 'Pending') {
+          throw new Error("Transaction not in pending state or already processed");
         }
 
-        const plan = await planRepository.findPlanById(orderNotes.planId, t);
+        const gymId = walletTransaction.metadata?.gymId;
+        const planId = walletTransaction.metadata?.planId;
+
+        if (!gymId || !planId) {
+          throw new Error("Invalid transaction metadata: missing gymId or planId");
+        }
+
+        // Dynamically resolve payment account for signature verification or status check
+        let isVerified = false;
+        const paymentAccountId = walletTransaction.metadata?.paymentAccountId;
+        let paymentAccount = null;
+
+        if (paymentAccountId) {
+          paymentAccount = await paymentRepo.findAccountWithProviderAndConfig(paymentAccountId);
+        }
+        if (!paymentAccount) {
+          paymentAccount = await dynamicPaymentService.resolvePaymentAccountForGym(gymId);
+        }
+
+        if (paymentAccount) {
+          const verifyResult = await dynamicPaymentService.verifyPayment(paymentAccount, {
+            gatewayOrderId: orderId,
+            gatewayPaymentId: paymentId,
+            gatewaySignature: signature,
+            transactionNo: walletTransaction.razorpayOrderId
+          });
+          isVerified = verifyResult.isSuccess;
+        } else if (process.env.RAZORPAY_KEY_SECRET && signature && orderId && paymentId) {
+          const generatedSignature = crypto
+            .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
+            .update(orderId + "|" + paymentId)
+            .digest("hex");
+          isVerified = generatedSignature === signature;
+        }
+
+        if (!isVerified) {
+          throw new Error("Payment verification failed - Invalid signature or unconfirmed transaction");
+        }
+
+        const plan = await planRepository.findPlanById(planId, t);
         const gym = await planRepository.findGymById(gymId, t);
 
         if (!plan || !gym) {
           throw new Error("Plan or Gym not found");
         }
 
-        const gymShare = walletTransaction.amount;
-        const platformShare = 0;
+        // Clean up expired plans status for user first
+        await planRepository.updateUserPlanExpiryStatus(userId);
 
+        // Concurrency lock: re-fetch active membership with row lock
+        const lockedActive = await planRepository.findActiveUserPlan(userId, gym.id, t, t.LOCK.UPDATE);
+
+        const durationDays = calculatePlanDurationDays(plan);
+        let finalUserPlan;
+        let isRenewal = false;
+
+        if (lockedActive) {
+          // If active membership exists, must be the exact same plan
+          if (Number(lockedActive.planId) !== Number(plan.id)) {
+            throw new Error("You already have an active membership with a different plan. You can only renew your current plan.");
+          }
+
+          // RENEWAL: Extend the existing active membership
+          isRenewal = true;
+          const currentExpiry = new Date(lockedActive.maxExpiryDate);
+          const baseDate = currentExpiry > new Date() ? currentExpiry : new Date();
+          const newExpiryDate = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+          lockedActive.maxExpiryDate = newExpiryDate;
+          lockedActive.totalDays = (lockedActive.totalDays || 0) + durationDays;
+          lockedActive.isExpired = false;
+
+          // Keep track of renewals in metadata
+          const existingMetadata = lockedActive.metadata || {};
+          const renewalHistory = existingMetadata.renewalHistory || [];
+          renewalHistory.push({
+            renewedAt: new Date(),
+            walletTransactionId: walletTransaction.id,
+            paymentId: razorpay_payment_id,
+            amount: walletTransaction.amount,
+            extendedDays: durationDays,
+            newExpiryDate
+          });
+          lockedActive.metadata = {
+            ...existingMetadata,
+            lastRenewalDate: new Date(),
+            renewalHistory
+          };
+
+          await planRepository.updateUserPlan(lockedActive, t);
+          finalUserPlan = lockedActive;
+        } else {
+          // NEW MEMBERSHIP: Create a new user_plans record
+          const purchaseDate = new Date();
+          const maxExpiryDate = new Date(purchaseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+          finalUserPlan = await planRepository.createUserPlan({
+            userId,
+            gymId: plan.gymId,
+            planId: plan.id,
+            amountDeducted: walletTransaction.amount,
+            totalDays: durationDays,
+            purchaseDate,
+            maxExpiryDate,
+            perDayCost: plan.validity ? (walletTransaction.amount / plan.validity) : (walletTransaction.amount / durationDays),
+            planDuration: plan.duration || 1,
+            paymentId: razorpay_payment_id,
+            paymentMetadata: {
+              razorpayOrderId: razorpay_order_id,
+              transactionId: walletTransaction.id
+            }
+          }, t);
+        }
+
+        // Update wallet transaction to Completed
         await paymentRepository.updateWalletTransactionById(walletTransaction.id, {
           status: 'Completed',
           razorpayPaymentId: razorpay_payment_id,
           metadata: {
+            ...walletTransaction.metadata,
             planId: plan.id,
             gymId: gym.id,
+            userPlanId: finalUserPlan.id,
+            isRenewal: isRenewal
           }
         }, t);
 
-        let factor = 1;
-        let totalDays = 0;
-        const normalizedType = plan.planType ? plan.planType.trim().toLowerCase() : "";
-
-        if (plan.validity && plan.validity > 0) {
-          totalDays = plan.validity;
-          factor = plan.validity;
-        } else if (normalizedType === "1 day") {
-          factor = 1;
-          totalDays = 1;
-        } else if (normalizedType === "7 days") {
-          factor = 7;
-          totalDays = 7;
-        } else if (normalizedType === "15 days") {
-          factor = 15;
-          totalDays = 15;
-        } else if (normalizedType === "1 month" || normalizedType === "monthly") {
-          factor = 30;
-          totalDays = 30;
-        } else {
-          factor = 1;
-          totalDays = 1;
-        }
-
-        const userPlan = await planRepository.createUserPlan({
-          userId,
-          gymId: plan.gymId,
-          planId: plan.id,
-          amountDeducted: walletTransaction.amount,
-          totalDays: totalDays,
-          purchaseDate: new Date(),
-          maxExpiryDate: new Date(Date.now() + factor * 24 * 60 * 60 * 1000),
-          perDayCost: walletTransaction.amount / plan.validity,
-          planDuration: plan.duration,
-          paymentId: razorpay_payment_id,
-          paymentMetadata: {
-            razorpayOrderId: razorpay_order_id,
-            transactionId: walletTransaction.id
-          }
-        }, t);
+        const gymShare = walletTransaction.amount;
+        const platformShare = 0;
 
         const today = new Date();
         today.setHours(0, 0, 0, 0);
@@ -227,51 +422,89 @@ class PaymentService {
           amount: gymShare,
           type: 'Credit',
           status: 'Completed',
-          reason: `Revenue share for ${plan.name} plan purchase`,
+          reason: isRenewal ? `Revenue share for ${plan.name} plan renewal` : `Revenue share for ${plan.name} plan purchase`,
           metadata: {
-            userPlanId: userPlan.id,
+            userPlanId: finalUserPlan.id,
             originalTransaction: walletTransaction.id,
             planId: plan.id,
-            gymId: gym.id
+            gymId: gym.id,
+            isRenewal: isRenewal
           }
         }, t);
 
         await paymentRepository.incrementUserBalance(gym.ownerId, gymShare, t);
 
-        // email out of transaction
+        // Immediate Real-Time Notifications for Payment Successful & Membership Renewed
+        (async () => {
+          try {
+            // 1. Payment Successful
+            await sendNotification({
+              companyId: gym.clientId || gym.id || 2,
+              memberId: userId,
+              notificationType: 'PAYMENT_SUCCESSFUL',
+              actionType: 'PAYMENT',
+              actionReferenceId: walletTransaction.id,
+              variables: {
+                amount: walletTransaction.amount,
+                txn_no: paymentId || walletTransaction.razorpayOrderId
+              }
+            });
+
+            // 2. Membership Renewed / Activated
+            if (isRenewal) {
+              await sendNotification({
+                companyId: gym.clientId || gym.id || 2,
+                memberId: userId,
+                notificationType: 'MEMBERSHIP_RENEWED',
+                actionType: 'MEMBERSHIP',
+                actionReferenceId: finalUserPlan.id,
+                variables: {
+                  plan_name: plan.name,
+                  expiry_date: new Date(finalUserPlan.maxExpiryDate).toLocaleDateString()
+                }
+              });
+            }
+          } catch (notifErr) {
+            console.error('Real-time payment notification error:', notifErr.message);
+          }
+        })();
+
+        // Send confirmation email asynchronously out of transaction
         (async () => {
           try {
             const user = await User.findByPk(userId, { attributes: ["name", "email"] });
+            const actionText = isRenewal ? "Renewal" : "Purchase";
             const emailContent = `
               <h2>Hi ${user.name || "User"},</h2>
-              <p>Thank you for purchasing the <strong>${plan.name}</strong> plan from <strong>${gym.name}</strong>.</p>
-              <p>Here are your plan details:</p>
+              <p>Thank you for ${isRenewal ? 'renewing' : 'purchasing'} the <strong>${plan.name}</strong> plan from <strong>${gym.name}</strong>.</p>
+              <p>Here are your updated plan details:</p>
               <ul>
                 <li><strong>Plan Name:</strong> ${plan.name}</li>
                 <li><strong>Amount Paid:</strong> ₹${walletTransaction.amount}</li>
-                <li><strong>Duration:</strong> ${plan.planType} (${plan.duration} hours)</li>
-                <li><strong>Purchase Date:</strong> ${new Date().toLocaleDateString()}</li>
+                <li><strong>New Expiry Date:</strong> ${new Date(finalUserPlan.maxExpiryDate).toLocaleDateString()}</li>
+                <li><strong>Total Days:</strong> ${finalUserPlan.totalDays}</li>
+                <li><strong>Date:</strong> ${new Date().toLocaleDateString()}</li>
               </ul>
-              <p>You can now start visiting your gym using this plan!</p>
+              <p>You can continue visiting your gym using this plan!</p>
               <p>Stay fit,<br/>Team GymsHood</p>
             `;
             await sendEmail({
               to: user.email,
-              subject: "🎉 Plan Purchase Confirmation - GymsHood",
+              subject: `🎉 Plan ${actionText} Confirmation - GymsHood`,
               message: emailContent
             });
           } catch (emailError) {}
         })();
 
-        return { userPlan, amount: walletTransaction.amount };
+        return { userPlan: finalUserPlan, amount: walletTransaction.amount, isRenewal };
       });
     } catch (error) {
-      if (razorpay_payment_id && walletTransaction) {
+      if (razorpay_payment_id && walletTransaction && walletTransaction.status === 'Pending') {
         try {
           await getRazorpay().payments.refund(razorpay_payment_id, {
             amount: walletTransaction.amount * 100,
             speed: 'normal',
-            notes: { reason: 'Automatic refund due to processing failure' }
+            notes: { reason: 'Automatic refund due to processing failure: ' + error.message }
           });
         } catch (refundError) {}
       }
@@ -337,6 +570,13 @@ class PaymentService {
     });
   }
 
+  /**
+   * 3. CASH PAYMENT APPROVAL
+   * Applies the exact same membership rules as online payment.
+   * If member has active membership with different planId -> throws error and does NOT mark completed.
+   * If member has active membership with same planId -> extends existing membership.
+   * If member has no active membership -> creates new membership.
+   */
   async approveCashPayment(walletTransactionId, gymOwnerId) {
     return await sequelize.transaction(async (t) => {
       const walletTransaction = await paymentRepository.findWalletTransaction({
@@ -353,48 +593,79 @@ class PaymentService {
       if (!plan || !gym) throw new Error("Plan or Gym not found");
       if (gym.ownerId !== gymOwnerId) throw new Error("You are not authorized to approve this payment");
 
-      await paymentRepository.updateWalletTransactionById(walletTransaction.id, { status: 'Completed' }, t);
+      // Clean up expired plans status for user first
+      await planRepository.updateUserPlanExpiryStatus(walletTransaction.userId);
 
-      let factor = 1;
-      let totalDays = 0;
+      // Concurrency lock: re-fetch active membership for user in this gym
+      const lockedActive = await planRepository.findActiveUserPlan(walletTransaction.userId, gym.id, t, t.LOCK.UPDATE);
 
-      if (plan.validity && plan.validity > 0) {
-        totalDays = plan.validity;
-        factor = plan.validity;
-      } else {
-        const normalizedType = plan.planType ? plan.planType.trim().toLowerCase() : "";
-        if (normalizedType === "1 day") {
-          factor = 1;
-          totalDays = 1;
-        } else if (normalizedType === "7 days") {
-          factor = 7;
-          totalDays = 7;
-        } else if (normalizedType === "15 days") {
-          factor = 15;
-          totalDays = 15;
-        } else if (normalizedType === "1 month" || normalizedType === "monthly") {
-          factor = 30;
-          totalDays = 30;
-        } else {
-          factor = 1;
-          totalDays = 1;
+      const durationDays = calculatePlanDurationDays(plan);
+      let finalUserPlan;
+      let isRenewal = false;
+
+      if (lockedActive) {
+        // If active membership exists, must be the exact same plan
+        if (Number(lockedActive.planId) !== Number(plan.id)) {
+          throw new Error("Member already has an active membership with a different plan. Cannot approve purchase for a different plan.");
         }
+
+        // RENEWAL: Extend the existing active membership
+        isRenewal = true;
+        const currentExpiry = new Date(lockedActive.maxExpiryDate);
+        const baseDate = currentExpiry > new Date() ? currentExpiry : new Date();
+        const newExpiryDate = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+        lockedActive.maxExpiryDate = newExpiryDate;
+        lockedActive.totalDays = (lockedActive.totalDays || 0) + durationDays;
+        lockedActive.isExpired = false;
+
+        const existingMetadata = lockedActive.metadata || {};
+        const renewalHistory = existingMetadata.renewalHistory || [];
+        renewalHistory.push({
+          renewedAt: new Date(),
+          walletTransactionId: walletTransaction.id,
+          paymentId: `CASH_${walletTransaction.id}`,
+          amount: walletTransaction.amount,
+          extendedDays: durationDays,
+          newExpiryDate
+        });
+        lockedActive.metadata = {
+          ...existingMetadata,
+          lastRenewalDate: new Date(),
+          renewalHistory
+        };
+
+        await planRepository.updateUserPlan(lockedActive, t);
+        finalUserPlan = lockedActive;
+      } else {
+        // NEW MEMBERSHIP: Create a new user_plans record
+        const purchaseDate = new Date();
+        const maxExpiryDate = new Date(purchaseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+        finalUserPlan = await planRepository.createUserPlan({
+          userId: walletTransaction.userId,
+          gymId: plan.gymId,
+          planId: plan.id,
+          amountDeducted: walletTransaction.amount,
+          totalDays: durationDays,
+          purchaseDate,
+          maxExpiryDate,
+          perDayCost: plan.validity ? (walletTransaction.amount / plan.validity) : (walletTransaction.amount / durationDays),
+          planDuration: plan.duration || 1,
+          paymentId: `CASH_${walletTransaction.id}`,
+          paymentMetadata: {
+            cashPaymentId: walletTransaction.id,
+            transactionId: walletTransaction.id
+          }
+        }, t);
       }
 
-      const userPlan = await planRepository.createUserPlan({
-        userId: walletTransaction.userId,
-        gymId: plan.gymId,
-        planId: plan.id,
-        amountDeducted: walletTransaction.amount,
-        totalDays: totalDays,
-        purchaseDate: new Date(),
-        maxExpiryDate: new Date(Date.now() + factor * 24 * 60 * 60 * 1000),
-        perDayCost: walletTransaction.amount / plan.validity,
-        planDuration: plan.duration,
-        paymentId: `CASH_${walletTransaction.id}`,
-        paymentMetadata: {
-          cashPaymentId: walletTransaction.id,
-          transactionId: walletTransaction.id
+      await paymentRepository.updateWalletTransactionById(walletTransaction.id, {
+        status: 'Completed',
+        metadata: {
+          ...walletTransaction.metadata,
+          userPlanId: finalUserPlan.id,
+          isRenewal: isRenewal
         }
       }, t);
 
@@ -410,41 +681,45 @@ class PaymentService {
         amount: walletTransaction.amount,
         type: 'Credit',
         status: 'Completed',
-        reason: `Cash Payment collected for ${plan.name} plan`,
+        reason: isRenewal ? `Cash Payment collected for ${plan.name} plan renewal` : `Cash Payment collected for ${plan.name} plan`,
         metadata: {
-          userPlanId: userPlan.id,
+          userPlanId: finalUserPlan.id,
           originalTransaction: walletTransaction.id,
           planId: plan.id,
           gymId: gym.id,
-          isCashPaymentLog: true
+          isCashPaymentLog: true,
+          isRenewal: isRenewal
         }
       }, t);
 
+      // Email notification out of transaction
       (async () => {
         try {
           const user = await User.findByPk(walletTransaction.userId, { attributes: ["name", "email"] });
+          const actionText = isRenewal ? "Renewal" : "Purchase";
           const emailContent = `
             <h2>Hi ${user.name || "User"},</h2>
-            <p>Your cash payment for the <strong>${plan.name}</strong> plan from <strong>${gym.name}</strong> has been approved.</p>
-            <p>Here are your plan details:</p>
+            <p>Your cash payment for the <strong>${plan.name}</strong> plan ${isRenewal ? 'renewal' : ''} from <strong>${gym.name}</strong> has been approved.</p>
+            <p>Here are your updated plan details:</p>
             <ul>
               <li><strong>Plan Name:</strong> ${plan.name}</li>
               <li><strong>Amount Paid:</strong> ₹${walletTransaction.amount}</li>
-              <li><strong>Duration:</strong> ${plan.planType} (${plan.duration} hours)</li>
-              <li><strong>Purchase Date:</strong> ${new Date().toLocaleDateString()}</li>
+              <li><strong>New Expiry Date:</strong> ${new Date(finalUserPlan.maxExpiryDate).toLocaleDateString()}</li>
+              <li><strong>Total Days:</strong> ${finalUserPlan.totalDays}</li>
+              <li><strong>Approval Date:</strong> ${new Date().toLocaleDateString()}</li>
             </ul>
-            <p>You can now start visiting your gym using this plan!</p>
+            <p>You can continue visiting your gym using this plan!</p>
             <p>Stay fit,<br/>Team GymsHood</p>
           `;
           await sendEmail({
             to: user.email,
-            subject: "✅ Cash Payment Approved - GymsHood",
+            subject: `✅ Cash Payment ${actionText} Approved - GymsHood`,
             message: emailContent
           });
         } catch (emailError) {}
       })();
 
-      return userPlan;
+      return finalUserPlan;
     });
   }
 
@@ -489,6 +764,7 @@ class PaymentService {
       return true;
     });
   }
+
   async getPendingCashRequests(gymOwnerId) {
     const gym = await planRepository.findGymByOwnerId(gymOwnerId);
     if (!gym) throw new Error("Gym not found for this owner");

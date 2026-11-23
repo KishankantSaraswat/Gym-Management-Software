@@ -134,6 +134,46 @@ export const ClientCompanyUser = sequelize.define('ClientCompanyUser', {
     allowNull: true,
     field: 'md_usr',
   },
+  loginOtp: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'login_otp',
+  },
+  loginOtpExpire: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'login_otp_expire',
+  },
+  resetPasswordOtp: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'reset_password_otp',
+  },
+  resetPasswordOtpExpire: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'reset_password_otp_expire',
+  },
+  resetSessionId: {
+    type: DataTypes.STRING(255),
+    allowNull: true,
+    field: 'reset_session_id',
+  },
+  resetSessionExpire: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    field: 'reset_session_expire',
+  },
+  themeColor: {
+    type: DataTypes.STRING(30),
+    defaultValue: 'base',
+    field: 'theme_color',
+  },
+  themeMode: {
+    type: DataTypes.STRING(20),
+    defaultValue: 'dark',
+    field: 'theme_mode',
+  },
 }, {
   tableName: 'client_company_user',
   timestamps: true,
@@ -296,6 +336,190 @@ export const ClientCompanyUserPermission = sequelize.define('ClientCompanyUserPe
   },
 }, {
   tableName: 'client_company_user_permission',
+  timestamps: true,
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+});
+
+// 5. Client Company User <-> Branch Access (with optional per-branch group/role override)
+export const ClientCompanyUserBranchAccess = sequelize.define('ClientCompanyUserBranchAccess', {
+  id: {
+    type: DataTypes.INTEGER,
+    autoIncrement: true,
+    primaryKey: true,
+  },
+  companyId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'company_id',
+  },
+  userId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'user_id',
+  },
+  branchId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'branch_id',
+  },
+  branchGroupId: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'branch_group_id',
+  },
+  isDefault: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+    field: 'is_default',
+  },
+  isActive: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: true,
+    field: 'is_active',
+  },
+  assignedBy: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'assigned_by',
+  },
+}, {
+  tableName: 'client_company_user_branch_access',
+  timestamps: true,
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+});
+
+// 6. Client Company User Branch-Specific Menu Permission Override (5-flag granular rights)
+export const ClientCompanyUserBranchPermission = sequelize.define('ClientCompanyUserBranchPermission', {
+  id: {
+    type: DataTypes.INTEGER,
+    autoIncrement: true,
+    primaryKey: true,
+  },
+  companyId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'company_id',
+  },
+  userId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'user_id',
+  },
+  branchId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'branch_id',
+  },
+  pageId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'page_id',
+  },
+  viewRight: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    field: 'view_right',
+  },
+  addRight: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    field: 'add_right',
+  },
+  editRight: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    field: 'edit_right',
+  },
+  deleteRight: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    field: 'delete_right',
+  },
+  excelRight: {
+    type: DataTypes.BOOLEAN,
+    defaultValue: false,
+    field: 'excel_right',
+  },
+  createdBy: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'created_by',
+  },
+  updatedBy: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'updated_by',
+  },
+}, {
+  tableName: 'client_company_user_branch_permission',
+  timestamps: true,
+  createdAt: 'created_at',
+  updatedAt: 'updated_at',
+});
+
+// 7. Member Branch Transfer Audit History
+export const MemberBranchTransfer = sequelize.define('MemberBranchTransfer', {
+  id: {
+    type: DataTypes.INTEGER,
+    autoIncrement: true,
+    primaryKey: true,
+  },
+  companyId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'company_id',
+  },
+  memberId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'member_id',
+  },
+  fromBranchId: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'from_branch_id',
+  },
+  toBranchId: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    field: 'to_branch_id',
+  },
+  fromPlanId: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'from_plan_id',
+  },
+  toPlanId: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'to_plan_id',
+  },
+  reason: {
+    type: DataTypes.TEXT,
+    allowNull: true,
+  },
+  transferredBy: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    field: 'transferred_by',
+  },
+  transferredByName: {
+    type: DataTypes.STRING(150),
+    allowNull: true,
+    field: 'transferred_by_name',
+  },
+  transferredAt: {
+    type: DataTypes.DATE,
+    allowNull: false,
+    defaultValue: DataTypes.NOW,
+    field: 'transferred_at',
+  },
+}, {
+  tableName: 'member_branch_transfers',
   timestamps: true,
   createdAt: 'created_at',
   updatedAt: 'updated_at',

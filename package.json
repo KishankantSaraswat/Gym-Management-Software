@@ -14,9 +14,11 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@cashfreepayments/cashfree-sdk": "^0.1.7",
     "@getbrevo/brevo": "^3.0.1",
     "axios": "^1.10.0",
     "bcrypt": "^5.1.1",
+    "cashfree-pg": "^6.0.6",
     "cloudinary": "^2.5.1",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
@@ -43,8 +45,10 @@
     "passport-google-oauth20": "^2.0.0",
     "pg": "^8.23.1",
     "pg-hstore": "^2.3.4",
+    "qrcode": "^1.5.4",
     "razorpay": "^2.9.6",
     "sequelize": "^6.37.8",
+    "socket.io": "^4.8.4",
     "uuid": "^11.1.0"
   }
 }

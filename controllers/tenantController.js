@@ -1,6 +1,6 @@
 import { catchAsyncErrors } from '../middlewares/catchAsyncErrors.js';
 import ErrorHandler from '../middlewares/errorMiddlewares.js';
-import { GymMaster, GymBranchMaster, GymUser, GymBranchUser, SubscriptionPlan } from '../models/index.js';
+import { GymMaster, GymBranchMaster, GymUser, GymBranchUser } from '../models/index.js';
 import authorizationService from '../services/authorizationService.js';
 import masterAuthzService from '../services/masterAuthzService.js';
 import auditService from '../services/auditService.js';
@@ -41,16 +41,13 @@ export const createBranch = catchAsyncErrors(async (req, res, next) => {
 
   await authorizationService.assertTenantOwnership(req, gymId);
 
-  // Check subscription branch limit
-  const tenant = await GymMaster.findByPk(gymId, {
-    include: [{ model: SubscriptionPlan, as: 'subscriptionPlan' }]
-  });
+  const tenant = await GymMaster.findByPk(gymId);
 
   if (!tenant) {
     return next(new ErrorHandler("Gym tenant not found.", 404));
   }
 
-  const maxBranches = tenant.subscriptionPlan?.maxBranches || 1;
+  const maxBranches = 10;
   const currentCount = await GymBranchMaster.count({ where: { gymId } });
 
   if (currentCount >= maxBranches) {

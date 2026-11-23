@@ -6,14 +6,24 @@ import { catchAsyncErrors } from "../middlewares/catchAsyncErrors.js";
 export const purchasePlan = catchAsyncErrors(async (req, res, next) => {
   try {
     const { planId, paymentMode } = req.body;
+    if (!planId) {
+      return next(new ErrorHandler("Plan ID is required", 400));
+    }
     const userId = req.user.id;
     
     const result = await paymentService.purchasePlan(userId, planId, paymentMode);
     
-    res.status(200).json({ success: true, ...result, key: process.env.RAZORPAY_KEY_ID });
+    res.status(200).json({
+      success: true,
+      ...result,
+      key: result.key || process.env.RAZORPAY_KEY_ID
+    });
   } catch (error) {
     if (error.message.includes('not found') || error.message.includes('not verified')) {
       return next(new ErrorHandler(error.message, error.message.includes('not found') ? 404 : 403));
+    }
+    if (error.message.includes('active membership with a different plan') || error.message.includes('Plan ID is required')) {
+      return next(new ErrorHandler(error.message, 400));
     }
     return next(new ErrorHandler("Failed to initiate plan purchase: " + error.message, 500));
   }
@@ -26,7 +36,8 @@ export const verifyPlanPayment = catchAsyncErrors(async (req, res, next) => {
     
     res.status(200).json({
       success: true,
-      message: "Plan purchased successfully",
+      message: result.isRenewal ? "Plan renewed successfully" : (result.message || "Plan purchased successfully"),
+      isRenewal: result.isRenewal,
       userPlan: result.userPlan,
       paymentDetails: {
         totalAmount: result.amount
@@ -34,6 +45,9 @@ export const verifyPlanPayment = catchAsyncErrors(async (req, res, next) => {
     });
   } catch (error) {
     if (error.message === "Payment verification failed - Invalid signature" || error.message === "Invalid gymId format") {
+      return next(new ErrorHandler(error.message, 400));
+    }
+    if (error.message.includes('active membership with a different plan')) {
       return next(new ErrorHandler(error.message, 400));
     }
     if (error.message.includes('not found')) {
@@ -69,8 +83,9 @@ export const getUserPlans = catchAsyncErrors(async (req, res, next) => {
 
 export const getPurchasedPlans = catchAsyncErrors(async (req, res, next) => {
   const ownerId = req.user.id;
+  const targetGymId = req.query.gymId || req.headers['x-gym-id'] || req.user.companyId || req.authContext?.gym?.id || null;
   try {
-    const plans = await planService.getPurchasedPlans(ownerId);
+    const plans = await planService.getPurchasedPlans(ownerId, targetGymId);
     res.status(200).json({ success: true, plans });
   } catch (error) {
     if (error.message.includes('Gym not found')) {

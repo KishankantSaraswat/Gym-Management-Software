@@ -1,7 +1,10 @@
 class ErrorHandler extends Error{
-    constructor(message,statusCode){
+    constructor(message, statusCode, extra = null){
         super(message);
-        this.statusCode=statusCode;
+        this.statusCode = statusCode;
+        if (extra && typeof extra === 'object') {
+            Object.assign(this, extra);
+        }
     }
 }
 
@@ -52,11 +55,20 @@ export const errorMiddleware=(err,req,res,next)=>{
         err=new ErrorHandler(message,statusCode);
     }
 
-    const errorMessage = err.errors && Array.isArray(err.errors) ? err.errors.map((error) => error.message).join(" ") : err.message; 
-    return res.status(err.statusCode).json({
-        success:false,
+    const errorMessage = err.errors && Array.isArray(err.errors) ? err.errors.map((error) => error.message).join(" ") : err.message;
+    const responsePayload = {
+        success: false,
         message: errorMessage,
-    });
+    };
+
+    const extraKeys = ['code', 'requiresPayment', 'resource', 'used', 'limit', 'planName', 'subscriptionStatus', 'expiryDate', 'upgradeUrl'];
+    for (const key of extraKeys) {
+        if (err[key] !== undefined) {
+            responsePayload[key] = err[key];
+        }
+    }
+
+    return res.status(err.statusCode).json(responsePayload);
 }
 
 export default ErrorHandler;

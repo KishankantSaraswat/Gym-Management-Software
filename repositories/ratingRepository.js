@@ -55,7 +55,7 @@ class RatingRepository {
   async getGymRatingsWithUser(gymId) {
     return await GymRating.findAll({
       where: { gymId },
-      include: [{ model: User, as: 'user', attributes: ['name', 'profilePicture'] }],
+      include: [{ model: User, as: 'user', attributes: ['name', 'profile_picture'] }],
       order: [['createdAt', 'DESC']]
     });
   }

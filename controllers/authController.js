@@ -6,6 +6,30 @@ import { sendVerificationCode } from "../utils/sendVerificationCode.js";
 import sessionService from "../services/sessionService.js";
 import masterAuthzService from "../services/masterAuthzService.js";
 import auditService from "../services/auditService.js";
+import { GymUser, UserPlan, UserGymMapping, Gym } from "../models/index.js";
+
+/**
+ * Helper to resolve user's primary gymId if not explicitly provided in login payload
+ */
+const resolveDefaultUserGymId = async (userId) => {
+  if (!userId) return null;
+  try {
+    const gu = await GymUser.findOne({ where: { userId, status: 'active' }, order: [['id', 'DESC']] });
+    if (gu && gu.gymId) return gu.gymId;
+
+    const up = await UserPlan.findOne({ where: { userId, isExpired: false }, order: [['id', 'DESC']] });
+    if (up && up.gymId) return up.gymId;
+
+    const ubm = await UserGymMapping.findOne({ where: { userId }, order: [['id', 'DESC']] });
+    if (ubm && ubm.gymId) return ubm.gymId;
+
+    const owned = await Gym.findOne({ where: { ownerId: userId }, order: [['id', 'DESC']] });
+    if (owned) return owned.id;
+  } catch (err) {
+    console.warn("Could not resolve default user gym ID:", err.message);
+  }
+  return null;
+};
 
 export const register = catchAsyncErrors(async (req, res, next) => {
   const { name, email, password, role } = req.body;
@@ -47,7 +71,7 @@ export const verifyOTP = catchAsyncErrors(async (req, res, next) => {
 });
 
 export const login = catchAsyncErrors(async (req, res, next) => {
-  const { email, password, role, gymId, branchId, consent } = req.body;
+  const { email, password, role, gymId, branchId, consent, forceLogin } = req.body;
   
   if (!email || !password || !role) {
     return next(new ErrorHandler("Please enter all fields.", 400));
@@ -57,7 +81,7 @@ export const login = catchAsyncErrors(async (req, res, next) => {
 
   // Active Session Detection
   const hasActive = await sessionService.hasActiveSession(user.id, 'User');
-  const userConsent = consent === true || consent === 'true';
+  const userConsent = consent === true || consent === 'true' || forceLogin === true || forceLogin === 'true';
 
   if (hasActive && !userConsent) {
     return res.status(409).json({
@@ -75,11 +99,14 @@ export const login = catchAsyncErrors(async (req, res, next) => {
     await sessionService.revokeAllUserSessions(user.id, 'User');
   }
 
+  const effectiveGymId = gymId || await resolveDefaultUserGymId(user.id);
+
   await sendToken(user, 200, "User login successfully.", res, {
-    gymId,
+    gymId: effectiveGymId,
     branchId,
     ipAddress: req.ip,
-    userAgent: req.headers['user-agent']
+    userAgent: req.headers['user-agent'],
+    minimal: true
   });
 });
 
@@ -108,8 +135,10 @@ export const googleLogin = catchAsyncErrors(async (req, res, next) => {
     await sessionService.revokeAllUserSessions(user.id, 'User');
   }
 
+  const effectiveGymId = gymId || await resolveDefaultUserGymId(user.id);
+
   await sendToken(user, 200, "Google Login successful", res, {
-    gymId,
+    gymId: effectiveGymId,
     branchId,
     ipAddress: req.ip,
     userAgent: req.headers['user-agent']
@@ -258,5 +287,98 @@ export const updateFcmToken = catchAsyncErrors(async (req, res, next) => {
   res.status(200).json({
     success: true,
     message: "FCM token updated successfully",
+  });
+});
+
+// ============================================================================
+// LOGIN WITH OTP CONTROLLERS
+// ============================================================================
+
+export const requestLoginOTP = catchAsyncErrors(async (req, res, next) => {
+  const { email, role } = req.body;
+  if (!email) {
+    return next(new ErrorHandler("Email is required.", 400));
+  }
+
+  const result = await authService.requestLoginOTP(email, role);
+
+  res.status(200).json({
+    success: true,
+    message: `Login OTP sent successfully to ${result.email}`,
+    data: result
+  });
+});
+
+export const loginWithOTP = catchAsyncErrors(async (req, res, next) => {
+  const { email, otp, gymId } = req.body;
+  if (!email || !otp) {
+    return next(new ErrorHandler("Email and OTP are required.", 400));
+  }
+
+  const user = await authService.verifyLoginOTP(email, otp);
+
+  // Resolve gym context
+  const resolvedGymId = gymId || await resolveDefaultUserGymId(user.id);
+
+  // sendToken automatically invokes sessionService.createSession({ user, ... })
+  await sendToken(user, 200, "Logged in successfully with OTP", res, {
+    gymId: resolvedGymId,
+    ipAddress: req.ip || req.headers['x-forwarded-for'],
+    userAgent: req.headers['user-agent']
+  });
+});
+
+/**
+ * Update User Personalized Theme (Color & Mode)
+ * PATCH /api/v1/auth/theme or PATCH /api/v1/users/theme
+ * Headers: Authorization: Bearer <TOKEN>
+ * Body: { themeColor: 'violet', themeMode: 'dark' }
+ */
+export const updateUserTheme = catchAsyncErrors(async (req, res, next) => {
+  const { themeColor, themeMode, theme, mode } = req.body;
+  const color = themeColor || theme;
+  const tMode = themeMode || mode;
+
+  if (!color && !tMode) {
+    return next(new ErrorHandler("Please provide themeColor or themeMode.", 400));
+  }
+
+  const updates = {};
+  if (color) updates.themeColor = color;
+  if (tMode) updates.themeMode = tMode;
+
+  // 1. If Client Company User
+  if (req.isClientCompanyUser || req.user?.constructor?.name === 'ClientCompanyUser') {
+    const { ClientCompanyUser } = await import('../models/client_hierarchy_schema.js');
+    const cUser = await ClientCompanyUser.findByPk(req.user.id);
+    if (cUser) {
+      if (color) cUser.themeColor = color;
+      if (tMode) cUser.themeMode = tMode;
+      await cUser.save({ validate: false });
+      return res.status(200).json({
+        success: true,
+        message: "Theme preferences saved successfully.",
+        themeColor: cUser.themeColor,
+        themeMode: cUser.themeMode
+      });
+    }
+  }
+
+  // 2. Default Unified User / Admin / GymOwner
+  const { User } = await import('../models/index.js');
+  const user = await User.findByPk(req.user.id);
+  if (!user) {
+    return next(new ErrorHandler("User not found.", 404));
+  }
+
+  if (color) user.themeColor = color;
+  if (tMode) user.themeMode = tMode;
+  await user.save({ validate: false });
+
+  res.status(200).json({
+    success: true,
+    message: "Theme preferences saved successfully.",
+    themeColor: user.themeColor,
+    themeMode: user.themeMode
   });
 });
