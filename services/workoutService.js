@@ -83,7 +83,9 @@ export const listExercisesService = async ({
   page = 1,
   limit = 20
 }) => {
-  const offset = (Number(page) - 1) * Number(limit);
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const safeLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 20));
+  const offset = (safePage - 1) * safeLimit;
   const result = await workoutRepo.listExercises({
     gymId,
     search,
@@ -93,7 +95,7 @@ export const listExercisesService = async ({
     exerciseType,
     isActive,
     isGlobalOnly,
-    limit: Number(limit),
+    limit: safeLimit,
     offset
   });
 
@@ -104,9 +106,9 @@ export const listExercisesService = async ({
     total: result.count,
     activeCount: stats.activeExercises,
     inactiveCount: stats.inactiveExercises,
-    page: Number(page),
-    limit: Number(limit),
-    totalPages: Math.ceil(result.count / Number(limit)),
+    page: safePage,
+    limit: safeLimit,
+    totalPages: Math.max(1, Math.ceil(result.count / safeLimit)),
     exercises: result.rows
   };
 };
@@ -331,15 +333,18 @@ export const getWorkoutDetailService = async (id, gymId) => {
   return workout;
 };
 
-export const listWorkoutsService = async ({ gymId, search, fitnessLevel, workoutGoal, isActive, page = 1, limit = 20 }) => {
-  const offset = (Number(page) - 1) * Number(limit);
+export const listWorkoutsService = async ({ gymId, search, fitnessLevel, workoutGoal, durationDays, isActive, page = 1, limit = 20 }) => {
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const safeLimit = Math.min(200, Math.max(1, parseInt(limit, 10) || 20));
+  const offset = (safePage - 1) * safeLimit;
   const result = await workoutRepo.listWorkouts({
     gymId,
     search,
     fitnessLevel,
     workoutGoal,
+    durationDays,
     isActive,
-    limit: Number(limit),
+    limit: safeLimit,
     offset
   });
 
@@ -363,9 +368,9 @@ export const listWorkoutsService = async ({ gymId, search, fitnessLevel, workout
     beginnerCount: stats.beginnerCount,
     intermediateCount: stats.intermediateCount,
     advancedCount: stats.advancedCount,
-    page: Number(page),
-    limit: Number(limit),
-    totalPages: Math.ceil(result.count / Number(limit)),
+    page: safePage,
+    limit: safeLimit,
+    totalPages: Math.max(1, Math.ceil(result.count / safeLimit)),
     workouts: workoutsWithStats
   };
 };

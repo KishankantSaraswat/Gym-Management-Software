@@ -189,13 +189,14 @@ export const getWorkoutFilterOptions = catchAsyncErrors(async (req, res, next) =
 
 export const listWorkouts = catchAsyncErrors(async (req, res, next) => {
   const gymId = await resolveGymId(req);
-  const { search, fitnessLevel, workoutGoal, isActive, page, limit } = req.query;
+  const { search, fitnessLevel, workoutGoal, durationDays, isActive, page, limit } = req.query;
 
   const result = await workoutService.listWorkoutsService({
     gymId,
     search,
     fitnessLevel,
     workoutGoal,
+    durationDays,
     isActive: isActive !== undefined && isActive !== 'all' ? isActive === 'true' : undefined,
     page,
     limit

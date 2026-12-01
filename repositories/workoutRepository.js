@@ -61,49 +61,55 @@ export const listExercises = async ({
   limit = 20,
   offset = 0
 }) => {
-  const where = {};
+  const andConditions = [];
 
   if (isGlobalOnly) {
-    where.isGlobal = true;
+    andConditions.push({ isGlobal: true });
   } else if (gymId) {
-    where[Op.or] = [{ gymId }, { isGlobal: true }];
+    andConditions.push({ [Op.or]: [{ gymId }, { isGlobal: true }] });
   } else {
-    where.isGlobal = true;
+    andConditions.push({ isGlobal: true });
   }
 
   if (isActive !== undefined && isActive !== null) {
-    where.isActive = isActive;
+    andConditions.push({ isActive });
   }
 
   if (muscleGroup) {
-    where.muscleGroup = { [Op.iLike]: `%${muscleGroup}%` };
+    andConditions.push({ muscleGroup: { [Op.iLike]: `%${muscleGroup}%` } });
   }
 
   if (equipment) {
-    where.equipment = { [Op.iLike]: `%${equipment}%` };
+    andConditions.push({ equipment: { [Op.iLike]: `%${equipment}%` } });
   }
 
   if (difficultyLevel) {
-    where.difficultyLevel = difficultyLevel;
+    andConditions.push({ difficultyLevel });
   }
 
   if (exerciseType) {
-    where.exerciseType = { [Op.iLike]: `%${exerciseType}%` };
+    andConditions.push({ exerciseType: { [Op.iLike]: `%${exerciseType}%` } });
   }
 
   if (search) {
-    where[Op.or] = [
-      { exerciseName: { [Op.iLike]: `%${search}%` } },
-      { exerciseCode: { [Op.iLike]: `%${search}%` } },
-      { description: { [Op.iLike]: `%${search}%` } }
-    ];
+    andConditions.push({
+      [Op.or]: [
+        { exerciseName: { [Op.iLike]: `%${search}%` } },
+        { exerciseCode: { [Op.iLike]: `%${search}%` } },
+        { description: { [Op.iLike]: `%${search}%` } },
+        { muscleGroup: { [Op.iLike]: `%${search}%` } },
+        { equipment: { [Op.iLike]: `%${search}%` } }
+      ]
+    });
   }
+
+  const where = andConditions.length > 0 ? { [Op.and]: andConditions } : {};
 
   return await ExerciseMaster.findAndCountAll({
     where,
     limit,
     offset,
-    order: [['isGlobal', 'DESC'], ['exerciseName', 'ASC']]
+    order: [['isGlobal', 'DESC'], ['exerciseName', 'ASC'], ['id', 'ASC']]
   });
 };
 
@@ -144,22 +150,33 @@ export const getDistinctExerciseFilterOptions = async (gymId) => {
     raw: true
   });
 
-  const muscleGroups = new Set();
-  const equipment = new Set();
-  const exerciseTypes = new Set();
+  const muscleGroupMap = new Map();
+  const equipmentMap = new Map();
+  const exerciseTypeMap = new Map();
   const difficultyLevels = new Set(['beginner', 'intermediate', 'advanced']);
 
   exercises.forEach((ex) => {
-    if (ex.muscleGroup) muscleGroups.add(ex.muscleGroup.trim());
-    if (ex.equipment) equipment.add(ex.equipment.trim());
-    if (ex.exerciseType) exerciseTypes.add(ex.exerciseType.trim());
+    const mg = ex.muscleGroup?.trim();
+    const eq = ex.equipment?.trim();
+    const et = ex.exerciseType?.trim();
+    if (mg) muscleGroupMap.set(mg, (muscleGroupMap.get(mg) || 0) + 1);
+    if (eq) equipmentMap.set(eq, (equipmentMap.get(eq) || 0) + 1);
+    if (et) exerciseTypeMap.set(et, (exerciseTypeMap.get(et) || 0) + 1);
     if (ex.difficultyLevel) difficultyLevels.add(ex.difficultyLevel.trim());
   });
 
+  const toSortedCounts = (map) =>
+    Array.from(map.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
   return {
-    muscleGroups: Array.from(muscleGroups).sort(),
-    equipment: Array.from(equipment).sort(),
-    exerciseTypes: Array.from(exerciseTypes).sort(),
+    muscleGroups: Array.from(muscleGroupMap.keys()).sort(),
+    equipment: Array.from(equipmentMap.keys()).sort(),
+    exerciseTypes: Array.from(exerciseTypeMap.keys()).sort(),
+    muscleGroupCounts: toSortedCounts(muscleGroupMap),
+    equipmentCounts: toSortedCounts(equipmentMap),
+    exerciseTypeCounts: toSortedCounts(exerciseTypeMap),
     difficultyLevels: Array.from(difficultyLevels),
     statuses: [
       { label: 'Active', value: true },
@@ -221,11 +238,14 @@ export const updateWorkout = async (id, data, transaction = null) => {
   return await workout.update(data, { transaction });
 };
 
-export const listWorkouts = async ({ gymId, search, fitnessLevel, workoutGoal, isActive, limit = 20, offset = 0 }) => {
+export const listWorkouts = async ({ gymId, search, fitnessLevel, workoutGoal, durationDays, isActive, limit = 20, offset = 0 }) => {
   const where = { gymId };
   if (isActive !== undefined && isActive !== null) where.isActive = isActive;
   if (fitnessLevel) where.fitnessLevel = fitnessLevel;
   if (workoutGoal) where.workoutGoal = { [Op.iLike]: `%${workoutGoal}%` };
+  if (durationDays !== undefined && durationDays !== null && durationDays !== '' && !Number.isNaN(Number(durationDays))) {
+    where.durationDays = Number(durationDays);
+  }
   if (search) {
     where[Op.or] = [
       { workoutName: { [Op.iLike]: `%${search}%` } },
@@ -238,7 +258,7 @@ export const listWorkouts = async ({ gymId, search, fitnessLevel, workoutGoal, i
     where,
     limit,
     offset,
-    order: [['created_at', 'DESC']]
+    order: [['created_at', 'DESC'], ['id', 'DESC']]
   });
 };
 

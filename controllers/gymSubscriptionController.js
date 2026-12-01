@@ -59,6 +59,43 @@ const resolveClientCompanyId = async (req) => {
   return null;
 };
 
+const resolveReturnUrl = (req, transactionNo) => {
+  const fallbackOrigin = (req.headers?.origin || process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
+  const rawBase = typeof req.body?.returnUrl === 'string' && req.body.returnUrl.trim()
+    ? req.body.returnUrl.trim()
+    : `${fallbackOrigin}/payment/status`;
+
+  let parsed;
+  try {
+    parsed = new URL(rawBase);
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      parsed = new URL(`${fallbackOrigin}/payment/status`);
+    }
+  } catch (_) {
+    parsed = new URL(`${fallbackOrigin}/payment/status`);
+  }
+
+  if (transactionNo) parsed.searchParams.set('transactionNo', transactionNo);
+  parsed.searchParams.set('purpose', 'saas_subscription');
+  return parsed.toString();
+};
+
+const buildTransactionSummary = (txn, overrides = {}) => ({
+  id: txn.id,
+  transactionNo: txn.transactionNo,
+  status: overrides.status || txn.status,
+  amount: Number(txn.amount || 0),
+  currency: txn.currency || 'INR',
+  provider: overrides.provider || txn.providerName,
+  gatewayOrderId: overrides.gatewayOrderId || txn.gatewayOrderId,
+  gatewayPaymentId: overrides.gatewayPaymentId || txn.gatewayPaymentId || null,
+  paymentPurpose: txn.paymentPurpose,
+  createdAt: txn.createdAt,
+  completedAt: overrides.completedAt || txn.completedAt || null,
+  failureReason: overrides.failureReason !== undefined ? overrides.failureReason : (txn.failureReason || null),
+  metadata: txn.metadata || {}
+});
+
 /**
  * GET /api/v1/partner-subscription/overview
  * Full subscription status, live quota usage, upgrade/renewal catalog, platform PG availability & recent invoices
@@ -228,6 +265,8 @@ export const initiateSubscriptionCheckout = catchAsyncErrors(async (req, res, ne
   });
 
   const transactionNo = `SUBTXN_${company.id}_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+  const returnUrl = resolveReturnUrl(req, transactionNo);
+
   const txn = await paymentRepo.createTransaction({
     transactionNo,
     gymId: company.id,
@@ -245,6 +284,12 @@ export const initiateSubscriptionCheckout = catchAsyncErrors(async (req, res, ne
       actionType,
       cycles,
       manualDiscount: 0,
+      planName: preview.targetPlan?.name || null,
+      planDurationDays: preview.totalDays || preview.targetPlan?.durationDays || 30,
+      baseAmount: preview.baseAmount,
+      taxAmount: preview.taxAmount,
+      taxPercent: preview.taxPercent,
+      returnUrl,
       companyName: company.name,
       customerName: req.user?.name || company.name,
       customerEmail: req.user?.email || company.email,
@@ -261,7 +306,8 @@ export const initiateSubscriptionCheckout = catchAsyncErrors(async (req, res, ne
       customerPhone: req.user?.phone || company.mobile_no || '9999999999',
       customerEmail: req.user?.email || company.email || 'partner@gymos.in',
       productName: `AI GymOS - ${preview.targetPlan.name}`,
-      gymId: company.id
+      gymId: company.id,
+      returnUrl
     });
 
     await Promise.all([
@@ -283,6 +329,7 @@ export const initiateSubscriptionCheckout = catchAsyncErrors(async (req, res, ne
       subscriptionId: pendingSub.id,
       transactionId: txn.id,
       transactionNo,
+      returnUrl,
       provider: gatewayInit.provider,
       accountName: gatewayInit.accountName,
       gatewayOrderId: gatewayInit.gatewayOrderId,
@@ -307,19 +354,11 @@ export const initiateSubscriptionCheckout = catchAsyncErrors(async (req, res, ne
  * POST /api/v1/partner-subscription/verify (and legacy /verify-payment)
  */
 export const verifySubscriptionCheckout = catchAsyncErrors(async (req, res, next) => {
-  const {
-    transactionNo,
-    gatewayOrderId,
-    gatewayPaymentId,
-    gatewaySignature,
-    razorpay_order_id,
-    razorpay_payment_id,
-    razorpay_signature
-  } = req.body;
-
-  const resolvedOrderId = gatewayOrderId || razorpay_order_id || null;
-  const resolvedPaymentId = gatewayPaymentId || razorpay_payment_id || null;
-  const resolvedSignature = gatewaySignature || razorpay_signature || null;
+  const body = req.body || {};
+  const transactionNo = body.transactionNo || body.order_id || body.orderNo || null;
+  const resolvedOrderId = body.gatewayOrderId || body.razorpay_order_id || body.link_id || body.cf_link_id || null;
+  const resolvedPaymentId = body.gatewayPaymentId || body.razorpay_payment_id || body.cf_payment_id || body.payment_id || null;
+  const resolvedSignature = body.gatewaySignature || body.razorpay_signature || null;
 
   let txn = null;
   if (transactionNo) {
@@ -332,11 +371,17 @@ export const verifySubscriptionCheckout = catchAsyncErrors(async (req, res, next
     return next(new ErrorHandler('Subscription payment transaction not found.', 404));
   }
 
-  // Already completed (e.g. webhook landed first) -> idempotently ensure activated and return
+  const callerCompanyId = await resolveClientCompanyId(req);
+  const txnCompanyId = txn.companyId || txn.gymId;
+  if (callerCompanyId && txnCompanyId && Number(callerCompanyId) !== Number(txnCompanyId) && !req.user?.isSuperAdmin) {
+    return next(new ErrorHandler('You are not authorized to verify this subscription transaction.', 403));
+  }
+
+  // Already completed (e.g. webhook or earlier redirect landed first) -> idempotently ensure activated and return
   if (txn.status === 'successful') {
     const meta = txn.metadata || {};
     const activated = await activateSubscription({
-      companyId: txn.companyId || txn.gymId,
+      companyId: txnCompanyId,
       targetPlanId: txn.planId,
       actionType: meta.actionType || 'renew',
       cycles: meta.cycles || 1,
@@ -354,7 +399,9 @@ export const verifySubscriptionCheckout = catchAsyncErrors(async (req, res, next
     return res.status(200).json({
       success: true,
       alreadyVerified: true,
+      paymentStatus: 'successful',
       message: 'Subscription payment verified and active.',
+      transaction: buildTransactionSummary(txn),
       ...activated
     });
   }
@@ -368,27 +415,48 @@ export const verifySubscriptionCheckout = catchAsyncErrors(async (req, res, next
     gatewayOrderId: resolvedOrderId || txn.gatewayOrderId,
     gatewayPaymentId: resolvedPaymentId,
     gatewaySignature: resolvedSignature,
-    transactionNo: txn.transactionNo
+    transactionNo: txn.transactionNo,
+    rawInitResponse: txn.rawInitResponse,
+    transactionId: txn.id,
+    gymId: txnCompanyId
   });
 
   if (!verifyResult.isSuccess) {
+    const isTerminalFailure = Boolean(verifyResult.isFailed);
+    const nextTxnStatus = isTerminalFailure ? 'failed' : 'pending';
+    const message = verifyResult.message || (isTerminalFailure ? 'Payment failed at gateway.' : 'Payment not confirmed yet at gateway.');
+
     await paymentRepo.updateTransaction(txn.id, {
-      status: 'failed',
-      failureReason: verifyResult.message || 'Payment verification failed at gateway'
+      status: nextTxnStatus,
+      failureReason: isTerminalFailure ? message : null,
+      rawVerifyResponse: verifyResult.rawResponse || null
     });
-    return next(new ErrorHandler(verifyResult.message || 'Payment not confirmed yet at gateway.', 400));
+
+    return res.status(400).json({
+      success: false,
+      paymentStatus: nextTxnStatus,
+      gatewayStatus: verifyResult.gatewayStatus || verifyResult.status || nextTxnStatus,
+      message,
+      transaction: buildTransactionSummary(txn, {
+        status: nextTxnStatus,
+        failureReason: isTerminalFailure ? message : null
+      })
+    });
   }
+
+  const finalPaymentId = resolvedPaymentId || verifyResult.gatewayPaymentId || txn.gatewayOrderId;
+  const completedAt = new Date();
 
   await paymentRepo.updateTransaction(txn.id, {
     status: 'successful',
-    gatewayPaymentId: resolvedPaymentId || verifyResult.gatewayPaymentId || txn.gatewayOrderId,
+    gatewayPaymentId: finalPaymentId,
     rawVerifyResponse: verifyResult.rawResponse || null,
-    completedAt: new Date()
+    completedAt
   });
 
   const meta = txn.metadata || {};
   const activated = await activateSubscription({
-    companyId: txn.companyId || txn.gymId,
+    companyId: txnCompanyId,
     targetPlanId: txn.planId,
     actionType: meta.actionType || 'renew',
     cycles: meta.cycles || 1,
@@ -397,7 +465,7 @@ export const verifySubscriptionCheckout = catchAsyncErrors(async (req, res, next
     referenceNo: txn.transactionNo,
     gatewayProvider: verifyResult.provider || txn.providerName,
     gatewayOrderId: resolvedOrderId || txn.gatewayOrderId,
-    gatewayPaymentId: resolvedPaymentId || verifyResult.gatewayPaymentId,
+    gatewayPaymentId: finalPaymentId,
     paymentTransactionId: txn.id,
     subscriptionId: txn.subscriptionId || null,
     notes: `Paid online via ${verifyResult.provider || txn.providerName}`,
@@ -407,7 +475,15 @@ export const verifySubscriptionCheckout = catchAsyncErrors(async (req, res, next
 
   res.status(200).json({
     success: true,
+    paymentStatus: 'successful',
     message: 'Payment verified and subscription activated successfully.',
+    transaction: buildTransactionSummary(txn, {
+      status: 'successful',
+      provider: verifyResult.provider || txn.providerName,
+      gatewayOrderId: resolvedOrderId || txn.gatewayOrderId,
+      gatewayPaymentId: finalPaymentId,
+      completedAt
+    }),
     ...activated
   });
 });

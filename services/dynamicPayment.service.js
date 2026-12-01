@@ -237,9 +237,30 @@ class DynamicPaymentService {
       }
     }
 
+    // Derive environment ('sandbox' | 'production')
+    let environment = paymentAccount.environment
+      ? String(paymentAccount.environment).toLowerCase()
+      : null;
+    if (!environment) {
+      const lowerUrl = String(url || '').toLowerCase();
+      const apiKeyStr = String(paymentAccount.apiKey || paymentAccount.appId || '');
+      if (
+        lowerUrl.includes('sandbox') ||
+        lowerUrl.includes('test') ||
+        apiKeyStr.startsWith('rzp_test_') ||
+        apiKeyStr.startsWith('TEST')
+      ) {
+        environment = 'sandbox';
+      } else {
+        environment = 'production';
+      }
+    }
+
     return {
       success: true,
       provider: providerName,
+      environment,
+      apiFor: config.apiFor,
       accountId: paymentAccount.id,
       accountName: paymentAccount.name,
       gatewayOrderId,
@@ -256,7 +277,7 @@ class DynamicPaymentService {
   /**
    * Verify Payment Status using dynamic execution or signature check
    */
-  async verifyPayment(paymentAccount, { gatewayOrderId, gatewayPaymentId, gatewaySignature, transactionNo }) {
+  async verifyPayment(paymentAccount, { gatewayOrderId, gatewayPaymentId, gatewaySignature, transactionNo, rawInitResponse, transactionId, gymId }) {
     const provider = paymentAccount.accountApiProvider;
     const providerName = (provider?.name || '').toLowerCase();
 
@@ -270,6 +291,8 @@ class DynamicPaymentService {
       const isVerified = generatedSignature === gatewaySignature;
       return {
         isSuccess: isVerified,
+        isFailed: !isVerified,
+        isPending: false,
         provider: providerName,
         gatewayPaymentId,
         gatewayOrderId,
@@ -278,21 +301,21 @@ class DynamicPaymentService {
       };
     }
 
-    // 2. Dynamic Remote Status Verification
+    // 2. Dynamic Remote Status Verification (when order_status / verify_payment config exists)
     const configs = provider?.ApiConfig || [];
     const statusConfig = configs.find(c => (c.apiFor === 'order_status' || c.apiFor === 'verify_payment') && c.status);
 
-    if (statusConfig) {
-      const dynVars = {
-        app_id: paymentAccount.appId || paymentAccount.apiKey || '',
-        api_key: paymentAccount.apiKey || '',
-        api_secret: paymentAccount.apiSecret || '',
-        order_no: transactionNo || '',
-        order_id: gatewayOrderId || transactionNo || '',
-        gateway_order_id: gatewayOrderId || '',
-        gateway_payment_id: gatewayPaymentId || ''
-      };
+    const dynVars = {
+      app_id: paymentAccount.appId || paymentAccount.apiKey || '',
+      api_key: paymentAccount.apiKey || '',
+      api_secret: paymentAccount.apiSecret || '',
+      order_no: transactionNo || '',
+      order_id: gatewayOrderId || transactionNo || '',
+      gateway_order_id: gatewayOrderId || '',
+      gateway_payment_id: gatewayPaymentId || ''
+    };
 
+    if (statusConfig) {
       const url = this.interpolate(statusConfig.apiUrl, dynVars);
       let headers = { 'Content-Type': 'application/json' };
       if (statusConfig.headersJson) {
@@ -320,21 +343,36 @@ class DynamicPaymentService {
 
         const data = res.data;
         let isSuccess = false;
+        let isFailed = false;
+        let statusToken = '';
 
         if (statusConfig.responseKey && statusConfig.responseSuccessValue) {
-          isSuccess = String(data[statusConfig.responseKey]).toUpperCase() === String(statusConfig.responseSuccessValue).toUpperCase();
+          statusToken = String(data[statusConfig.responseKey] || '').toUpperCase();
+          isSuccess = statusToken === String(statusConfig.responseSuccessValue).toUpperCase();
+          isFailed = ['FAILED', 'CANCELLED', 'EXPIRED', 'TERMINATED'].includes(statusToken);
         } else if (providerName === 'cashfree') {
-          isSuccess = data.link_status === 'PAID' || data.order_status === 'PAID';
+          statusToken = String(data.link_status || data.order_status || data.payment_status || '').toUpperCase();
+          isSuccess = statusToken === 'PAID';
+          isFailed = ['EXPIRED', 'CANCELLED', 'TERMINATED', 'FAILED'].includes(statusToken);
         } else if (providerName === 'razorpay') {
-          isSuccess = data.status === 'paid' || data.status === 'captured';
+          statusToken = String(data.status || '').toLowerCase();
+          isSuccess = statusToken === 'paid' || statusToken === 'captured';
+          isFailed = ['failed', 'cancelled', 'expired'].includes(statusToken);
         }
 
+        const isPending = !isSuccess && !isFailed;
         return {
           isSuccess,
+          isFailed,
+          isPending,
           provider: providerName,
-          gatewayPaymentId: gatewayPaymentId || data.payment_id || null,
-          gatewayOrderId,
-          status: isSuccess ? 'successful' : (data.status || 'pending'),
+          gatewayPaymentId: gatewayPaymentId || data.cf_payment_id || data.payment_id || (data.cf_link_id ? String(data.cf_link_id) : null),
+          gatewayOrderId: gatewayOrderId || data.link_id || data.order_id || null,
+          status: isSuccess ? 'successful' : (isFailed ? 'failed' : 'pending'),
+          gatewayStatus: statusToken || data.status || 'pending',
+          message: isSuccess
+            ? 'Payment verified successfully.'
+            : (isFailed ? `Payment ${statusToken || 'failed'} at gateway.` : 'Payment is still awaiting confirmation at gateway.'),
           rawResponse: data
         };
       } catch (err) {
@@ -342,13 +380,156 @@ class DynamicPaymentService {
       }
     }
 
-    // Default optimistic fallback if signature verified
+    // 2b. Built-in Provider API Fallback when no explicit order_status config row is registered
+    const lookupId = gatewayOrderId || rawInitResponse?.link_id || rawInitResponse?.order_id || transactionNo;
+    if (providerName === 'cashfree' && lookupId) {
+      const linkConfig = configs.find(c => c.apiFor === 'payment_link' && c.status);
+      const orderConfig = configs.find(c => c.apiFor === 'create_order' && c.status);
+      const isPaymentLink = Boolean(
+        rawInitResponse?.cf_link_id ||
+        rawInitResponse?.link_id ||
+        rawInitResponse?.link_url ||
+        (!rawInitResponse?.payment_session_id && linkConfig)
+      );
+
+      const baseTemplateUrl = isPaymentLink
+        ? (linkConfig?.apiUrl || (paymentAccount.environment === 'production' ? 'https://api.cashfree.com/pg/links' : 'https://sandbox.cashfree.com/pg/links'))
+        : (orderConfig?.apiUrl || (paymentAccount.environment === 'production' ? 'https://api.cashfree.com/pg/orders' : 'https://sandbox.cashfree.com/pg/orders'));
+
+      const targetId = isPaymentLink
+        ? (rawInitResponse?.link_id || gatewayOrderId || transactionNo)
+        : (gatewayOrderId || rawInitResponse?.order_id || transactionNo);
+      const verifyUrl = `${String(baseTemplateUrl).replace(/\/+$/, '')}/${encodeURIComponent(targetId)}`;
+
+      let headers = {
+        'Content-Type': 'application/json',
+        'x-client-id': dynVars.app_id,
+        'x-client-secret': dynVars.api_secret,
+        'x-api-version': '2023-08-01'
+      };
+      const cfgWithHeaders = (isPaymentLink ? linkConfig : orderConfig) || linkConfig || orderConfig;
+      if (cfgWithHeaders?.headersJson) {
+        try {
+          const parsed = typeof cfgWithHeaders.headersJson === 'string'
+            ? JSON.parse(cfgWithHeaders.headersJson)
+            : cfgWithHeaders.headersJson;
+          headers = { ...headers, ...this.interpolate(parsed, dynVars) };
+        } catch (_) {}
+      }
+
+      const startTime = Date.now();
+      let response = null;
+      let errorCaught = null;
+      try {
+        response = await axios({
+          method: 'GET',
+          url: verifyUrl,
+          headers,
+          timeout: ((cfgWithHeaders?.requestTimeout || 30) * 1000)
+        });
+      } catch (err) {
+        errorCaught = err;
+        response = err.response;
+      }
+
+      try {
+        await paymentRepo.createGatewayLog({
+          transactionId: transactionId || null,
+          gymId: gymId || null,
+          providerName,
+          apiFor: isPaymentLink ? 'payment_link_status' : 'order_status',
+          requestUrl: verifyUrl,
+          requestMethod: 'GET',
+          requestHeaders: headers,
+          requestBody: null,
+          responseStatus: response ? response.status : 500,
+          responseBody: response ? response.data : null,
+          executionTimeMs: Date.now() - startTime,
+          errorMessage: errorCaught ? errorCaught.message : null
+        });
+      } catch (_) {}
+
+      const data = response?.data || null;
+      if (data && !errorCaught) {
+        const statusToken = String(data.link_status || data.order_status || '').toUpperCase();
+        const isSuccess = statusToken === 'PAID';
+        const isFailed = ['EXPIRED', 'CANCELLED', 'TERMINATED', 'FAILED'].includes(statusToken);
+        const isPending = !isSuccess && !isFailed;
+        const resolvedPaymentId =
+          gatewayPaymentId ||
+          data.cf_payment_id ||
+          data.payment_id ||
+          (Array.isArray(data.payments) && data.payments[0]?.cf_payment_id) ||
+          (data.cf_link_id ? String(data.cf_link_id) : null);
+
+        return {
+          isSuccess,
+          isFailed,
+          isPending,
+          provider: providerName,
+          gatewayPaymentId: resolvedPaymentId,
+          gatewayOrderId: data.link_id || data.order_id || targetId,
+          status: isSuccess ? 'successful' : (isFailed ? 'failed' : 'pending'),
+          gatewayStatus: statusToken || 'ACTIVE',
+          message: isSuccess
+            ? 'Payment verified with Cashfree.'
+            : (isFailed
+              ? `Payment ${statusToken.toLowerCase()} at Cashfree.`
+              : `Payment is still ${statusToken || 'ACTIVE'} at Cashfree. Please complete checkout first.`),
+          rawResponse: data
+        };
+      }
+    }
+
+    if (providerName === 'razorpay' && lookupId && paymentAccount.apiKey && paymentAccount.apiSecret) {
+      const isPaymentLink = String(lookupId).startsWith('plink_') || Boolean(rawInitResponse?.short_url);
+      const verifyUrl = isPaymentLink
+        ? `https://api.razorpay.com/v1/payment_links/${encodeURIComponent(lookupId)}`
+        : `https://api.razorpay.com/v1/orders/${encodeURIComponent(lookupId)}`;
+      try {
+        const res = await axios({
+          method: 'GET',
+          url: verifyUrl,
+          auth: { username: paymentAccount.apiKey, password: paymentAccount.apiSecret },
+          timeout: 30000
+        });
+        const data = res.data || {};
+        const statusToken = String(data.status || '').toLowerCase();
+        const isSuccess = statusToken === 'paid' || statusToken === 'captured';
+        const isFailed = ['expired', 'cancelled', 'failed'].includes(statusToken);
+        const firstPayment = Array.isArray(data.payments) ? data.payments[0] : null;
+        return {
+          isSuccess,
+          isFailed,
+          isPending: !isSuccess && !isFailed,
+          provider: providerName,
+          gatewayPaymentId: gatewayPaymentId || firstPayment?.payment_id || data.id || null,
+          gatewayOrderId: data.id || lookupId,
+          status: isSuccess ? 'successful' : (isFailed ? 'failed' : 'pending'),
+          gatewayStatus: statusToken || 'created',
+          message: isSuccess
+            ? 'Payment verified with Razorpay.'
+            : (isFailed ? `Payment ${statusToken} at Razorpay.` : 'Payment is still awaiting confirmation at Razorpay.'),
+          rawResponse: data
+        };
+      } catch (err) {
+        console.error('Razorpay remote status check error:', err.message);
+      }
+    }
+
+    // Default optimistic fallback only when caller supplied an explicit gatewayPaymentId
+    const hasGatewayPaymentId = Boolean(gatewayPaymentId);
     return {
-      isSuccess: Boolean(gatewayPaymentId),
+      isSuccess: hasGatewayPaymentId,
+      isFailed: false,
+      isPending: !hasGatewayPaymentId,
       provider: providerName,
       gatewayPaymentId,
       gatewayOrderId,
-      status: gatewayPaymentId ? 'successful' : 'pending'
+      status: hasGatewayPaymentId ? 'successful' : 'pending',
+      message: hasGatewayPaymentId
+        ? 'Payment reference confirmed.'
+        : 'Payment not confirmed yet at gateway.'
     };
   }
 }

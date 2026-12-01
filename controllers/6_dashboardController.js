@@ -23,7 +23,10 @@ export const getGymDashboardOverview = catchAsyncErrors(async (req, res) => {
   });
   const overview = await dashboardService.getGymDashboardOverview(req.params.gymId, {
     branchId: branchWhere.branchId || null,
-    timeframe: req.query.timeframe || 'week',
+    period: req.query.period || 'this_month',
+    startDate: req.query.startDate || null,
+    endDate: req.query.endDate || null,
+    timeframe: req.query.timeframe || null,
     method: req.query.method || 'all'
   });
   res.status(200).json({ success: true, overview });

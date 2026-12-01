@@ -397,7 +397,7 @@ const computeDeltaPct = (currentVal, previousVal) => {
   const prev = Number(previousVal || 0);
   if (prev > 0) return Math.round(((cur - prev) / prev) * 100);
   if (cur > 0) return 100;
-  return null;
+  return 0;
 };
 
 const normalizeSparkline = (values = []) => {
@@ -407,9 +407,262 @@ const normalizeSparkline = (values = []) => {
   return nums.map((v) => Math.max(12, Math.round((v / max) * 100)));
 };
 
+const getIstNowParts = () => {
+  const istStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date());
+  const [y, m, d] = istStr.split('-').map(Number);
+  return { year: y, month: m, day: d, todayIso: istStr };
+};
+
+const toIsoDateStr = (year, month, day) => {
+  const dt = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+  const yyyy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+const formatDisplayDateShort = (isoStr, includeYear = false) => {
+  if (!isoStr) return '';
+  const [y, m, d] = String(isoStr).slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return isoStr;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    ...(includeYear ? { year: 'numeric' } : {}),
+    timeZone: 'UTC'
+  });
+};
+
+const formatMonthYearShort = (isoStr) => {
+  if (!isoStr) return '';
+  const [y, m] = String(isoStr).slice(0, 10).split('-').map(Number);
+  if (!y || !m) return isoStr;
+  const dt = new Date(Date.UTC(y, m - 1, 1));
+  return dt.toLocaleDateString('en-US', {
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC'
+  });
+};
+
+export const resolveDashboardPeriod = ({
+  period = 'this_month',
+  startDate = null,
+  endDate = null,
+  timeframe = null
+} = {}) => {
+  const { year, month, day, todayIso } = getIstNowParts();
+
+  // Map legacy timeframe values if period wasn't explicitly set
+  let rawKey = String(period || '').toLowerCase().trim();
+  if (!rawKey && timeframe) {
+    const tf = String(timeframe).toLowerCase().trim();
+    if (tf === 'week' || tf === 'this_week') rawKey = 'this_week';
+    else if (tf === 'month' || tf === 'this_month') rawKey = 'this_month';
+    else if (tf === '3months' || tf === 'last_3_months') rawKey = '3months';
+    else if (tf === 'today') rawKey = 'today';
+    else if (tf === 'yesterday') rawKey = 'yesterday';
+    else if (tf === 'last_week') rawKey = 'last_week';
+    else if (tf === 'last_month') rawKey = 'last_month';
+    else if (tf === 'custom') rawKey = 'custom';
+  }
+  if (!rawKey) rawKey = 'this_month';
+
+  let startDateIso = todayIso;
+  let endDateIso = todayIso;
+  let prevStartDateIso = toIsoDateStr(year, month, day - 1);
+  let prevEndDateIso = toIsoDateStr(year, month, day - 1);
+  let label = 'This Month';
+  let shortPrevLabel = 'Last mo';
+  let comparisonLabel = 'vs last month';
+  let revenueTitle = 'Monthly Revenue';
+  let checkinsTitle = "Period Check-ins";
+  let newMembersSubLabel = 'This month';
+  let activityTitle = 'Period Activity';
+  let normalizedKey = rawKey;
+
+  const isIsoDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || '').trim());
+
+  if (rawKey === 'custom' && isIsoDate(startDate) && isIsoDate(endDate)) {
+    let sIso = String(startDate).trim();
+    let eIso = String(endDate).trim();
+    if (sIso > eIso) {
+      const tmp = sIso;
+      sIso = eIso;
+      eIso = tmp;
+    }
+    startDateIso = sIso;
+    endDateIso = eIso;
+    const sMs = new Date(`${sIso}T00:00:00Z`).getTime();
+    const eMs = new Date(`${eIso}T00:00:00Z`).getTime();
+    const spanDays = Math.max(1, Math.round((eMs - sMs) / 86400000) + 1);
+    const prevEndMs = sMs - 86400000;
+    const prevStartMs = prevEndMs - (spanDays - 1) * 86400000;
+    prevStartDateIso = new Date(prevStartMs).toISOString().slice(0, 10);
+    prevEndDateIso = new Date(prevEndMs).toISOString().slice(0, 10);
+    const sameYear = sIso.slice(0, 4) === eIso.slice(0, 4);
+    label =
+      sIso === eIso
+        ? formatDisplayDateShort(sIso, true)
+        : `${formatDisplayDateShort(sIso, !sameYear)} – ${formatDisplayDateShort(eIso, true)}`;
+    shortPrevLabel = 'Prev period';
+    comparisonLabel = `vs prev ${spanDays}d`;
+    revenueTitle = 'Custom Revenue';
+    checkinsTitle = 'Custom Check-ins';
+    newMembersSubLabel = 'Selected period';
+    activityTitle = 'Custom Range Activity';
+    normalizedKey = 'custom';
+  } else if (rawKey === 'today') {
+    startDateIso = todayIso;
+    endDateIso = todayIso;
+    const yest = toIsoDateStr(year, month, day - 1);
+    prevStartDateIso = yest;
+    prevEndDateIso = yest;
+    label = `Today (${formatDisplayDateShort(todayIso)})`;
+    shortPrevLabel = 'Yesterday';
+    comparisonLabel = 'vs yesterday';
+    revenueTitle = "Today's Revenue";
+    checkinsTitle = "Today's Check-ins";
+    newMembersSubLabel = 'Today';
+    activityTitle = "Today's Activity";
+    normalizedKey = 'today';
+  } else if (rawKey === 'yesterday') {
+    const yest = toIsoDateStr(year, month, day - 1);
+    const dayBefore = toIsoDateStr(year, month, day - 2);
+    startDateIso = yest;
+    endDateIso = yest;
+    prevStartDateIso = dayBefore;
+    prevEndDateIso = dayBefore;
+    label = `Yesterday (${formatDisplayDateShort(yest)})`;
+    shortPrevLabel = 'Prev day';
+    comparisonLabel = 'vs day before';
+    revenueTitle = "Yesterday's Revenue";
+    checkinsTitle = "Yesterday's Check-ins";
+    newMembersSubLabel = 'Yesterday';
+    activityTitle = "Yesterday's Activity";
+    normalizedKey = 'yesterday';
+  } else if (rawKey === 'this_week' || rawKey === 'week') {
+    // Rolling 7 days ending today (or current week)
+    startDateIso = toIsoDateStr(year, month, day - 6);
+    endDateIso = todayIso;
+    prevStartDateIso = toIsoDateStr(year, month, day - 13);
+    prevEndDateIso = toIsoDateStr(year, month, day - 7);
+    label = `This Week (${formatDisplayDateShort(startDateIso)} – ${formatDisplayDateShort(endDateIso)})`;
+    shortPrevLabel = 'Last wk';
+    comparisonLabel = 'vs prev 7 days';
+    revenueTitle = 'Weekly Revenue';
+    checkinsTitle = "This Week's Check-ins";
+    newMembersSubLabel = 'This week';
+    activityTitle = "This Week's Activity";
+    normalizedKey = 'this_week';
+  } else if (rawKey === 'last_week') {
+    startDateIso = toIsoDateStr(year, month, day - 13);
+    endDateIso = toIsoDateStr(year, month, day - 7);
+    prevStartDateIso = toIsoDateStr(year, month, day - 20);
+    prevEndDateIso = toIsoDateStr(year, month, day - 14);
+    label = `Last Week (${formatDisplayDateShort(startDateIso)} – ${formatDisplayDateShort(endDateIso)})`;
+    shortPrevLabel = 'Prev wk';
+    comparisonLabel = 'vs week before';
+    revenueTitle = 'Last Week Revenue';
+    checkinsTitle = "Last Week's Check-ins";
+    newMembersSubLabel = 'Last week';
+    activityTitle = "Last Week's Activity";
+    normalizedKey = 'last_week';
+  } else if (rawKey === 'last_month') {
+    startDateIso = toIsoDateStr(year, month - 1, 1);
+    endDateIso = toIsoDateStr(year, month, 0);
+    prevStartDateIso = toIsoDateStr(year, month - 2, 1);
+    prevEndDateIso = toIsoDateStr(year, month - 1, 0);
+    label = `Last Month (${formatMonthYearShort(startDateIso)})`;
+    shortPrevLabel = 'Prev mo';
+    comparisonLabel = 'vs month before';
+    revenueTitle = 'Last Month Revenue';
+    checkinsTitle = "Last Month's Check-ins";
+    newMembersSubLabel = 'Last month';
+    activityTitle = "Last Month's Activity";
+    normalizedKey = 'last_month';
+  } else if (rawKey === '3months' || rawKey === 'last_3_months') {
+    startDateIso = toIsoDateStr(year, month - 2, 1);
+    endDateIso = todayIso;
+    prevStartDateIso = toIsoDateStr(year, month - 5, 1);
+    prevEndDateIso = toIsoDateStr(year, month - 2, 0);
+    label = `Last 3 Months (${formatMonthYearShort(startDateIso)} – ${formatMonthYearShort(endDateIso)})`;
+    shortPrevLabel = 'Prev 3 mos';
+    comparisonLabel = 'vs prev 3 mos';
+    revenueTitle = '3-Month Revenue';
+    checkinsTitle = '3-Month Check-ins';
+    newMembersSubLabel = 'Last 3 mos';
+    activityTitle = 'Last 3 Months Activity';
+    normalizedKey = '3months';
+  } else {
+    // Default: this_month
+    startDateIso = toIsoDateStr(year, month, 1);
+    endDateIso = todayIso;
+    prevStartDateIso = toIsoDateStr(year, month - 1, 1);
+    prevEndDateIso = toIsoDateStr(year, month, 0);
+    label = `This Month (${formatMonthYearShort(startDateIso)})`;
+    shortPrevLabel = 'Last mo';
+    comparisonLabel = 'vs last month';
+    revenueTitle = 'Monthly Revenue';
+    checkinsTitle = "This Month's Check-ins";
+    newMembersSubLabel = 'This month';
+    activityTitle = "This Month's Activity";
+    normalizedKey = 'this_month';
+  }
+
+  const startTs = new Date(`${startDateIso}T00:00:00.000+05:30`);
+  const endTs = new Date(`${endDateIso}T23:59:59.999+05:30`);
+  const prevStartTs = new Date(`${prevStartDateIso}T00:00:00.000+05:30`);
+  const prevEndTs = new Date(`${prevEndDateIso}T23:59:59.999+05:30`);
+
+  const curDays = Math.max(
+    1,
+    Math.round((new Date(`${endDateIso}T00:00:00Z`) - new Date(`${startDateIso}T00:00:00Z`)) / 86400000) + 1
+  );
+  const prevDays = Math.max(
+    1,
+    Math.round((new Date(`${prevEndDateIso}T00:00:00Z`) - new Date(`${prevStartDateIso}T00:00:00Z`)) / 86400000) + 1
+  );
+
+  return {
+    key: normalizedKey,
+    label,
+    shortPrevLabel,
+    comparisonLabel,
+    revenueTitle,
+    checkinsTitle,
+    newMembersSubLabel,
+    activityTitle,
+    startDate: startDateIso,
+    endDate: endDateIso,
+    prevStartDate: prevStartDateIso,
+    prevEndDate: prevEndDateIso,
+    startTs,
+    endTs,
+    prevStartTs,
+    prevEndTs,
+    curDays,
+    prevDays,
+    todayIso
+  };
+};
+
 export const getGymDashboardOverview = async (
   gymId,
-  { branchId = null, timeframe = 'week', method = 'all' } = {}
+  {
+    branchId = null,
+    period = 'this_month',
+    startDate = null,
+    endDate = null,
+    timeframe = null,
+    method = 'all'
+  } = {}
 ) => {
   const numericGymId = Number(gymId);
   const numericBranchId =
@@ -418,11 +671,20 @@ export const getGymDashboardOverview = async (
   const gym = await dashboardRepo.getGymById(numericGymId);
   if (!gym) throw new ErrorHandler('Gym not found', 404);
 
-  const normalizedTimeframe = ['week', 'month', '3months'].includes(timeframe)
-    ? timeframe
-    : 'week';
-  const normalizedMethod = ['all', 'qr', 'manual'].includes(method)
-    ? method
+  const periodRange = resolveDashboardPeriod({
+    period,
+    startDate,
+    endDate,
+    timeframe
+  });
+
+  // For the attendance chart: if explicit timeframe is passed ('today','yesterday','this_week','last_week','this_month','last_month','3months','custom'), use it; otherwise sync with periodRange
+  const chartRange = timeframe
+    ? resolveDashboardPeriod({ period: timeframe, startDate, endDate })
+    : periodRange;
+
+  const normalizedMethod = ['all', 'qr', 'manual'].includes(String(method || '').toLowerCase())
+    ? String(method).toLowerCase()
     : 'all';
 
   const branchClause = numericBranchId ? ' AND branch_id = :branchId' : '';
@@ -436,28 +698,84 @@ export const getGymDashboardOverview = async (
         ? ` AND LOWER(COALESCE(attendance_method, '')) != 'qr'`
         : '';
 
-  const baseParams = numericBranchId
-    ? { gymId: numericGymId, branchId: numericBranchId }
-    : { gymId: numericGymId };
+  const baseParams = {
+    gymId: numericGymId,
+    ...(numericBranchId ? { branchId: numericBranchId } : {}),
+    startTs: periodRange.startTs,
+    endTs: periodRange.endTs,
+    prevStartTs: periodRange.prevStartTs,
+    prevEndTs: periodRange.prevEndTs,
+    startDate: periodRange.startDate,
+    endDate: periodRange.endDate,
+    prevStartDate: periodRange.prevStartDate,
+    prevEndDate: periodRange.prevEndDate,
+    chartStartDate: chartRange.startDate,
+    chartEndDate: chartRange.endDate,
+    chartPrevStartDate: chartRange.prevStartDate,
+    chartPrevEndDate: chartRange.prevEndDate,
+    todayIso: periodRange.todayIso
+  };
 
-  // Build attendance window SQL based on timeframe
+  // Build attendance chart series SQL based on chartRange
   let seriesSql = '';
-  let windowCompareSql = '';
-  let comparisonLabel = 'vs prev week';
-  let elapsedDaysInPeriod = 7;
-
-  if (normalizedTimeframe === 'month') {
-    comparisonLabel = 'vs last month';
+  if (chartRange.curDays === 1) {
     seriesSql = `
-      WITH ist_now AS (
-        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
-      ),
-      month_bounds AS (
+      WITH slots(idx, day_label) AS (
+        VALUES
+          (0, '12-4 AM'),
+          (1, '4-8 AM'),
+          (2, '8-12 PM'),
+          (3, '12-4 PM'),
+          (4, '4-8 PM'),
+          (5, '8-12 AM')
+      )
+      SELECT
+        s.day_label,
+        TO_CHAR(:chartEndDate::date, 'DD Mon') AS date_label,
+        TO_CHAR(:chartEndDate::date, 'YYYY-MM-DD') AS iso_date,
+        (:chartEndDate::date = :todayIso::date AND s.idx = FLOOR(EXTRACT(HOUR FROM (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')) / 4)::int) AS is_today,
+        COUNT(ma.id)::int AS checkins,
+        COUNT(DISTINCT ma.user_id)::int AS unique_members
+      FROM slots s
+      LEFT JOIN member_attendance ma
+        ON ma.client_id = :gymId
+        ${branchClauseAlias('ma')}
+        ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')}
+        AND ma.attendance_date = :chartEndDate::date
+        AND FLOOR(EXTRACT(HOUR FROM (COALESCE(ma.check_in_at, ma.created_at) AT TIME ZONE 'Asia/Kolkata')) / 4)::int = s.idx
+      GROUP BY s.idx, s.day_label
+      ORDER BY s.idx ASC
+    `;
+  } else if (chartRange.curDays <= 14) {
+    seriesSql = `
+      SELECT
+        TO_CHAR(d.day_date, 'Dy') AS day_label,
+        TO_CHAR(d.day_date, 'DD Mon') AS date_label,
+        TO_CHAR(d.day_date, 'YYYY-MM-DD') AS iso_date,
+        (d.day_date = :chartEndDate::date) AS is_today,
+        COUNT(ma.id)::int AS checkins,
+        COUNT(DISTINCT ma.user_id)::int AS unique_members
+      FROM generate_series(
+        :chartStartDate::date,
+        :chartEndDate::date,
+        INTERVAL '1 day'
+      ) AS d(day_date)
+      LEFT JOIN member_attendance ma
+        ON ma.client_id = :gymId
+        ${branchClauseAlias('ma')}
+        ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')}
+        AND ma.attendance_date = d.day_date::date
+      GROUP BY d.day_date
+      ORDER BY d.day_date ASC
+    `;
+  } else if (chartRange.curDays <= 45) {
+    // 4 Weekly buckets within the month / range
+    seriesSql = `
+      WITH bounds AS (
         SELECT
-          DATE_TRUNC('month', today)::date AS m_start,
-          (DATE_TRUNC('month', today) + INTERVAL '1 month - 1 day')::date AS m_end,
-          today
-        FROM ist_now
+          :chartStartDate::date AS m_start,
+          :chartEndDate::date AS m_end,
+          :todayIso::date AS today
       ),
       buckets AS (
         SELECT
@@ -467,34 +785,37 @@ export const getGymDashboardOverview = async (
           m_start AS w_start,
           LEAST(m_start + 6, m_end) AS w_end,
           (today BETWEEN m_start AND LEAST(m_start + 6, m_end)) AS is_today
-        FROM month_bounds
+        FROM bounds
         UNION ALL
         SELECT
           2,
           'Week 2',
-          TO_CHAR(m_start + 7, 'DD') || '-' || TO_CHAR(LEAST(m_start + 13, m_end), 'DD Mon'),
-          m_start + 7,
+          TO_CHAR(LEAST(m_start + 7, m_end), 'DD') || '-' || TO_CHAR(LEAST(m_start + 13, m_end), 'DD Mon'),
+          LEAST(m_start + 7, m_end),
           LEAST(m_start + 13, m_end),
           (today BETWEEN m_start + 7 AND LEAST(m_start + 13, m_end))
-        FROM month_bounds
+        FROM bounds
+        WHERE m_start + 7 <= m_end
         UNION ALL
         SELECT
           3,
           'Week 3',
-          TO_CHAR(m_start + 14, 'DD') || '-' || TO_CHAR(LEAST(m_start + 20, m_end), 'DD Mon'),
-          m_start + 14,
+          TO_CHAR(LEAST(m_start + 14, m_end), 'DD') || '-' || TO_CHAR(LEAST(m_start + 20, m_end), 'DD Mon'),
+          LEAST(m_start + 14, m_end),
           LEAST(m_start + 20, m_end),
           (today BETWEEN m_start + 14 AND LEAST(m_start + 20, m_end))
-        FROM month_bounds
+        FROM bounds
+        WHERE m_start + 14 <= m_end
         UNION ALL
         SELECT
           4,
           'Week 4+',
-          TO_CHAR(m_start + 21, 'DD') || '-' || TO_CHAR(m_end, 'DD Mon'),
-          m_start + 21,
+          TO_CHAR(LEAST(m_start + 21, m_end), 'DD') || '-' || TO_CHAR(m_end, 'DD Mon'),
+          LEAST(m_start + 21, m_end),
           m_end,
-          (today >= m_start + 21)
-        FROM month_bounds
+          (today BETWEEN m_start + 21 AND m_end)
+        FROM bounds
+        WHERE m_start + 21 <= m_end
       )
       SELECT
         b.day_label,
@@ -512,114 +833,39 @@ export const getGymDashboardOverview = async (
       GROUP BY b.idx, b.day_label, b.date_label, b.w_start, b.is_today
       ORDER BY b.idx ASC
     `;
-    windowCompareSql = `
-      WITH ist_now AS (
-        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
-      ),
-      bounds AS (
-        SELECT
-          DATE_TRUNC('month', today)::date AS cur_start,
-          today AS cur_end,
-          (DATE_TRUNC('month', today) - INTERVAL '1 month')::date AS prev_start,
-          (DATE_TRUNC('month', today) - INTERVAL '1 day')::date AS prev_end,
-          EXTRACT(DAY FROM today)::int AS cur_days,
-          EXTRACT(DAY FROM (DATE_TRUNC('month', today) - INTERVAL '1 day'))::int AS prev_days
-        FROM ist_now
-      )
-      SELECT
-        (SELECT COUNT(*)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.cur_start AND b.cur_end) AS cur_checkins,
-        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.cur_start AND b.cur_end) AS cur_unique,
-        (SELECT COUNT(*)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.prev_start AND b.prev_end) AS prev_checkins,
-        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.prev_start AND b.prev_end) AS prev_unique,
-        (SELECT cur_days FROM bounds) AS cur_days,
-        (SELECT prev_days FROM bounds) AS prev_days
-    `;
-  } else if (normalizedTimeframe === '3months') {
-    comparisonLabel = 'vs prev 3 mos';
+  } else {
+    // Monthly buckets across multi-month range
     seriesSql = `
-      WITH ist_now AS (
-        SELECT DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS cur_month
-      )
       SELECT
         TO_CHAR(m.m_start, 'Mon') AS day_label,
         TO_CHAR(m.m_start, 'Mon YYYY') AS date_label,
         TO_CHAR(m.m_start, 'YYYY-MM-DD') AS iso_date,
-        (m.m_start = (SELECT cur_month FROM ist_now)) AS is_today,
+        (DATE_TRUNC('month', :todayIso::date) = m.m_start) AS is_today,
         COUNT(ma.id)::int AS checkins,
         COUNT(DISTINCT ma.user_id)::int AS unique_members
       FROM generate_series(
-        (SELECT cur_month - INTERVAL '2 months' FROM ist_now),
-        (SELECT cur_month FROM ist_now),
+        DATE_TRUNC('month', :chartStartDate::date)::date,
+        DATE_TRUNC('month', :chartEndDate::date)::date,
         INTERVAL '1 month'
       ) AS m(m_start)
       LEFT JOIN member_attendance ma
         ON ma.client_id = :gymId
         ${branchClauseAlias('ma')}
         ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')}
-        AND DATE_TRUNC('month', ma.attendance_date) = m.m_start
+        AND DATE_TRUNC('month', ma.attendance_date)::date = m.m_start
+        AND ma.attendance_date BETWEEN :chartStartDate::date AND :chartEndDate::date
       GROUP BY m.m_start
       ORDER BY m.m_start ASC
     `;
-    windowCompareSql = `
-      WITH ist_now AS (
-        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
-      ),
-      bounds AS (
-        SELECT
-          (DATE_TRUNC('month', today) - INTERVAL '2 months')::date AS cur_start,
-          today AS cur_end,
-          (DATE_TRUNC('month', today) - INTERVAL '5 months')::date AS prev_start,
-          (DATE_TRUNC('month', today) - INTERVAL '2 months' - INTERVAL '1 day')::date AS prev_end
-        FROM ist_now
-      )
-      SELECT
-        (SELECT COUNT(*)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.cur_start AND b.cur_end) AS cur_checkins,
-        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.cur_start AND b.cur_end) AS cur_unique,
-        (SELECT COUNT(*)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.prev_start AND b.prev_end) AS prev_checkins,
-        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, bounds b WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN b.prev_start AND b.prev_end) AS prev_unique,
-        (SELECT GREATEST(1, (cur_end - cur_start + 1))::int FROM bounds) AS cur_days,
-        (SELECT GREATEST(1, (prev_end - prev_start + 1))::int FROM bounds) AS prev_days
-    `;
-  } else {
-    comparisonLabel = 'vs prev 7 days';
-    elapsedDaysInPeriod = 7;
-    seriesSql = `
-      WITH ist_now AS (
-        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
-      )
-      SELECT
-        TO_CHAR(d.day_date, 'Dy') AS day_label,
-        TO_CHAR(d.day_date, 'DD Mon') AS date_label,
-        TO_CHAR(d.day_date, 'YYYY-MM-DD') AS iso_date,
-        (d.day_date = (SELECT today FROM ist_now)) AS is_today,
-        COUNT(ma.id)::int AS checkins,
-        COUNT(DISTINCT ma.user_id)::int AS unique_members
-      FROM generate_series(
-        (SELECT today - 6 FROM ist_now),
-        (SELECT today FROM ist_now),
-        INTERVAL '1 day'
-      ) AS d(day_date)
-      LEFT JOIN member_attendance ma
-        ON ma.client_id = :gymId
-        ${branchClauseAlias('ma')}
-        ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')}
-        AND ma.attendance_date = d.day_date::date
-      GROUP BY d.day_date
-      ORDER BY d.day_date ASC
-    `;
-    windowCompareSql = `
-      WITH ist_now AS (
-        SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date AS today
-      )
-      SELECT
-        (SELECT COUNT(*)::int FROM member_attendance ma, ist_now WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN ist_now.today - 6 AND ist_now.today) AS cur_checkins,
-        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, ist_now WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN ist_now.today - 6 AND ist_now.today) AS cur_unique,
-        (SELECT COUNT(*)::int FROM member_attendance ma, ist_now WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN ist_now.today - 13 AND ist_now.today - 7) AS prev_checkins,
-        (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma, ist_now WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN ist_now.today - 13 AND ist_now.today - 7) AS prev_unique,
-        7 AS cur_days,
-        7 AS prev_days
-    `;
   }
+
+  const windowCompareSql = `
+    SELECT
+      (SELECT COUNT(*)::int FROM member_attendance ma WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN :chartStartDate::date AND :chartEndDate::date) AS cur_checkins,
+      (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN :chartStartDate::date AND :chartEndDate::date) AS cur_unique,
+      (SELECT COUNT(*)::int FROM member_attendance ma WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN :chartPrevStartDate::date AND :chartPrevEndDate::date) AS prev_checkins,
+      (SELECT COUNT(DISTINCT ma.user_id)::int FROM member_attendance ma WHERE ma.client_id = :gymId ${branchClauseAlias('ma')} ${methodClause.replace(/attendance_method/g, 'ma.attendance_method')} AND ma.attendance_date BETWEEN :chartPrevStartDate::date AND :chartPrevEndDate::date) AS prev_unique
+  `;
 
   const [
     branchAggregateRows,
@@ -630,9 +876,13 @@ export const getGymDashboardOverview = async (
     receiptSparkRows,
     planRevenueFallbackRows,
     membershipBreakdownRows,
+    periodAttendanceRows,
     todayAttendanceRows,
     attendanceSeriesRows,
     attendanceCompareRows,
+    periodCheckinsRows,
+    periodPaymentsRows,
+    periodEnrollmentsRows,
     recentCheckinsRows,
     recentPaymentsRows,
     recentEnrollmentsRows,
@@ -656,8 +906,10 @@ export const getGymDashboardOverview = async (
       `SELECT
          COUNT(DISTINCT user_id)::int AS total_members,
          COUNT(DISTINCT CASE WHEN LOWER(COALESCE(status::text, 'active')) = 'active' THEN user_id END)::int AS active_members,
-         COUNT(DISTINCT CASE WHEN DATE_TRUNC('month', created_at AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') THEN user_id END)::int AS new_this_month,
-         COUNT(DISTINCT CASE WHEN DATE_TRUNC('month', created_at AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '1 month' THEN user_id END)::int AS new_last_month
+         COUNT(DISTINCT CASE WHEN LOWER(COALESCE(status::text, 'active')) = 'active' AND COALESCE(joined_at, created_at) <= :endTs THEN user_id END)::int AS active_as_of_end,
+         COUNT(DISTINCT CASE WHEN LOWER(COALESCE(status::text, 'active')) = 'active' AND COALESCE(joined_at, created_at) <= :prevEndTs THEN user_id END)::int AS active_as_of_prev_end,
+         COUNT(DISTINCT CASE WHEN COALESCE(joined_at, created_at) BETWEEN :startTs AND :endTs THEN user_id END)::int AS new_in_period,
+         COUNT(DISTINCT CASE WHEN COALESCE(joined_at, created_at) BETWEEN :prevStartTs AND :prevEndTs THEN user_id END)::int AS new_in_prev_period
        FROM gym_user
        WHERE gym_id = :gymId ${branchClause}`,
       { replacements: baseParams, type: QueryTypes.SELECT }
@@ -665,13 +917,13 @@ export const getGymDashboardOverview = async (
     sequelize.query(
       `SELECT COUNT(DISTINCT gu.user_id)::int AS cnt
        FROM generate_series(
-         DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '4 months',
-         DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'),
+         DATE_TRUNC('month', :endTs::timestamptz AT TIME ZONE 'Asia/Kolkata') - INTERVAL '4 months',
+         DATE_TRUNC('month', :endTs::timestamptz AT TIME ZONE 'Asia/Kolkata'),
          INTERVAL '1 month'
        ) AS m(m_start)
        LEFT JOIN gym_user gu
          ON gu.gym_id = :gymId ${branchClauseAlias('gu')}
-         AND DATE_TRUNC('month', gu.created_at AT TIME ZONE 'Asia/Kolkata') = m.m_start
+         AND DATE_TRUNC('month', COALESCE(gu.joined_at, gu.created_at) AT TIME ZONE 'Asia/Kolkata') = m.m_start
        GROUP BY m.m_start
        ORDER BY m.m_start ASC`,
       { replacements: baseParams, type: QueryTypes.SELECT }
@@ -680,8 +932,9 @@ export const getGymDashboardOverview = async (
       `SELECT
          COUNT(*)::int AS total_receipts,
          COALESCE(SUM(amount), 0)::float AS total_revenue,
-         COALESCE(SUM(CASE WHEN DATE_TRUNC('month', paid_at AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') THEN amount ELSE 0 END), 0)::float AS this_month_revenue,
-         COALESCE(SUM(CASE WHEN DATE_TRUNC('month', paid_at AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '1 month' THEN amount ELSE 0 END), 0)::float AS last_month_revenue
+         COALESCE(SUM(CASE WHEN paid_at BETWEEN :startTs AND :endTs THEN amount ELSE 0 END), 0)::float AS period_revenue,
+         COALESCE(SUM(CASE WHEN paid_at BETWEEN :prevStartTs AND :prevEndTs THEN amount ELSE 0 END), 0)::float AS prev_period_revenue,
+         COUNT(CASE WHEN paid_at BETWEEN :startTs AND :endTs THEN 1 END)::int AS period_receipt_count
        FROM payment_receipts
        WHERE gym_id = :gymId AND UPPER(COALESCE(status, '')) = 'CONFIRMED' ${branchClause}`,
       { replacements: baseParams, type: QueryTypes.SELECT }
@@ -689,8 +942,8 @@ export const getGymDashboardOverview = async (
     sequelize.query(
       `SELECT COALESCE(SUM(pr.amount), 0)::float AS amt
        FROM generate_series(
-         DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '4 months',
-         DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'),
+         DATE_TRUNC('month', :endTs::timestamptz AT TIME ZONE 'Asia/Kolkata') - INTERVAL '4 months',
+         DATE_TRUNC('month', :endTs::timestamptz AT TIME ZONE 'Asia/Kolkata'),
          INTERVAL '1 month'
        ) AS m(m_start)
        LEFT JOIN payment_receipts pr
@@ -704,8 +957,8 @@ export const getGymDashboardOverview = async (
     ),
     sequelize.query(
       `SELECT
-         COALESCE(SUM(CASE WHEN DATE_TRUNC('month', gpr.date AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') THEN gpr.revenue + COALESCE(gpr.commission, 0) ELSE 0 END), 0)::float AS this_month_revenue,
-         COALESCE(SUM(CASE WHEN DATE_TRUNC('month', gpr.date AT TIME ZONE 'Asia/Kolkata') = DATE_TRUNC('month', CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') - INTERVAL '1 month' THEN gpr.revenue + COALESCE(gpr.commission, 0) ELSE 0 END), 0)::float AS last_month_revenue
+         COALESCE(SUM(CASE WHEN gpr.date BETWEEN :startTs AND :endTs THEN gpr.revenue + COALESCE(gpr.commission, 0) ELSE 0 END), 0)::float AS period_revenue,
+         COALESCE(SUM(CASE WHEN gpr.date BETWEEN :prevStartTs AND :prevEndTs THEN gpr.revenue + COALESCE(gpr.commission, 0) ELSE 0 END), 0)::float AS prev_period_revenue
        FROM gym_plan_revenues gpr
        ${numericBranchId ? 'INNER JOIN plans p ON p.id = gpr."planId" AND p.branch_id = :branchId' : ''}
        WHERE gpr."gymId" = :gymId`,
@@ -717,9 +970,22 @@ export const getGymDashboardOverview = async (
          COUNT(CASE WHEN "isExpired" = false AND ("maxExpiryDate" IS NULL OR "maxExpiryDate" >= CURRENT_TIMESTAMP) THEN 1 END)::int AS active_memberships,
          COUNT(CASE WHEN "isExpired" = false AND ("maxExpiryDate" IS NULL OR "maxExpiryDate" > CURRENT_TIMESTAMP + INTERVAL '7 days') THEN 1 END)::int AS active_healthy,
          COUNT(CASE WHEN "isExpired" = false AND "maxExpiryDate" >= CURRENT_TIMESTAMP AND "maxExpiryDate" <= CURRENT_TIMESTAMP + INTERVAL '7 days' THEN 1 END)::int AS expiring_soon,
-         COUNT(CASE WHEN "isExpired" = true OR ("maxExpiryDate" IS NOT NULL AND "maxExpiryDate" < CURRENT_TIMESTAMP) THEN 1 END)::int AS expired_count
+         COUNT(CASE WHEN "isExpired" = true OR ("maxExpiryDate" IS NOT NULL AND "maxExpiryDate" < CURRENT_TIMESTAMP) THEN 1 END)::int AS expired_count,
+         COUNT(CASE WHEN "purchaseDate" BETWEEN :startTs AND :endTs THEN 1 END)::int AS enrolled_in_period,
+         COUNT(CASE WHEN "purchaseDate" BETWEEN :prevStartTs AND :prevEndTs THEN 1 END)::int AS enrolled_in_prev_period
        FROM user_plans
        WHERE "gymId" = :gymId ${branchClause}`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         COUNT(*)::int AS period_checkins,
+         COUNT(DISTINCT user_id)::int AS period_unique,
+         MAX(check_in_at) AS last_checkin_at
+       FROM member_attendance
+       WHERE client_id = :gymId
+         AND attendance_date BETWEEN :startDate::date AND :endDate::date
+         ${branchClause}`,
       { replacements: baseParams, type: QueryTypes.SELECT }
     ),
     sequelize.query(
@@ -729,7 +995,7 @@ export const getGymDashboardOverview = async (
          MAX(check_in_at) AS last_checkin_at
        FROM member_attendance
        WHERE client_id = :gymId
-         AND attendance_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
+         AND attendance_date = :todayIso::date
          ${branchClause}`,
       { replacements: baseParams, type: QueryTypes.SELECT }
     ),
@@ -741,7 +1007,58 @@ export const getGymDashboardOverview = async (
          u.name AS member_name,
          ma.attendance_method AS method,
          COALESCE(ma.check_in_at, ma.created_at) AS event_at,
-         (ma.attendance_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date) AS is_today
+         (ma.attendance_date = :todayIso::date) AS is_today
+       FROM member_attendance ma
+       LEFT JOIN users u ON u.id = ma.user_id
+       WHERE ma.client_id = :gymId
+         AND ma.attendance_date BETWEEN :startDate::date AND :endDate::date
+         ${branchClauseAlias('ma')}
+       ORDER BY COALESCE(ma.check_in_at, ma.created_at) DESC
+       LIMIT 6`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         pr.id,
+         pr.amount::float AS amount,
+         pr.payment_mode AS payment_mode,
+         u.name AS member_name,
+         pr.paid_at AS event_at,
+         ((pr.paid_at AT TIME ZONE 'Asia/Kolkata')::date = :todayIso::date) AS is_today
+       FROM payment_receipts pr
+       LEFT JOIN users u ON u.id = pr.member_id
+       WHERE pr.gym_id = :gymId
+         AND UPPER(COALESCE(pr.status, '')) = 'CONFIRMED'
+         AND pr.paid_at BETWEEN :startTs AND :endTs
+         ${branchClauseAlias('pr')}
+       ORDER BY pr.paid_at DESC
+       LIMIT 6`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         up.id,
+         u.name AS member_name,
+         p.name AS plan_name,
+         up."purchaseDate" AS event_at,
+         ((up."purchaseDate" AT TIME ZONE 'Asia/Kolkata')::date = :todayIso::date) AS is_today
+       FROM user_plans up
+       LEFT JOIN users u ON u.id = up."userId"
+       LEFT JOIN plans p ON p.id = up."planId"
+       WHERE up."gymId" = :gymId
+         AND up."purchaseDate" BETWEEN :startTs AND :endTs
+         ${branchClauseAlias('up')}
+       ORDER BY up."purchaseDate" DESC
+       LIMIT 6`,
+      { replacements: baseParams, type: QueryTypes.SELECT }
+    ),
+    sequelize.query(
+      `SELECT
+         ma.id,
+         u.name AS member_name,
+         ma.attendance_method AS method,
+         COALESCE(ma.check_in_at, ma.created_at) AS event_at,
+         (ma.attendance_date = :todayIso::date) AS is_today
        FROM member_attendance ma
        LEFT JOIN users u ON u.id = ma.user_id
        WHERE ma.client_id = :gymId ${branchClauseAlias('ma')}
@@ -756,7 +1073,7 @@ export const getGymDashboardOverview = async (
          pr.payment_mode AS payment_mode,
          u.name AS member_name,
          pr.paid_at AS event_at,
-         ((pr.paid_at AT TIME ZONE 'Asia/Kolkata')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date) AS is_today
+         ((pr.paid_at AT TIME ZONE 'Asia/Kolkata')::date = :todayIso::date) AS is_today
        FROM payment_receipts pr
        LEFT JOIN users u ON u.id = pr.member_id
        WHERE pr.gym_id = :gymId
@@ -772,7 +1089,7 @@ export const getGymDashboardOverview = async (
          u.name AS member_name,
          p.name AS plan_name,
          up."purchaseDate" AS event_at,
-         ((up."purchaseDate" AT TIME ZONE 'Asia/Kolkata')::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date) AS is_today
+         ((up."purchaseDate" AT TIME ZONE 'Asia/Kolkata')::date = :todayIso::date) AS is_today
        FROM user_plans up
        LEFT JOIN users u ON u.id = up."userId"
        LEFT JOIN plans p ON p.id = up."planId"
@@ -818,18 +1135,8 @@ export const getGymDashboardOverview = async (
   const memberRow = memberKpiRows[0] || {};
   const totalMembers = Number(memberRow.total_members || 0);
   const activeMembers = Number(memberRow.active_members || 0);
-  const newThisMonth = Number(memberRow.new_this_month || 0);
-  const newLastMonth = Number(memberRow.new_last_month || 0);
-
-  const receiptRow = receiptRevenueRows[0] || {};
-  const useReceiptRevenue = Number(receiptRow.total_receipts || 0) > 0;
-  const fallbackRevRow = planRevenueFallbackRows[0] || {};
-  const monthlyRevenue = useReceiptRevenue
-    ? Number(receiptRow.this_month_revenue || 0)
-    : Number(fallbackRevRow.this_month_revenue || 0);
-  const lastMonthRevenue = useReceiptRevenue
-    ? Number(receiptRow.last_month_revenue || 0)
-    : Number(fallbackRevRow.last_month_revenue || 0);
+  const activeAsOfEnd = Number(memberRow.active_as_of_end || activeMembers);
+  const activeAsOfPrevEnd = Number(memberRow.active_as_of_prev_end || 0);
 
   const membershipRow = membershipBreakdownRows[0] || {};
   const activeMemberships = Number(membershipRow.active_memberships || 0);
@@ -837,6 +1144,30 @@ export const getGymDashboardOverview = async (
   const expiringSoon = Number(membershipRow.expiring_soon || 0);
   const expiredCount = Number(membershipRow.expired_count || 0);
   const totalOverviewPlans = activeHealthy + expiringSoon + expiredCount;
+
+  // New Members in period: prefer gym_user joins in period, or if 0 and plan enrollments occurred in period, include new enrollments
+  const newGymUsersInPeriod = Number(memberRow.new_in_period || 0);
+  const newGymUsersInPrevPeriod = Number(memberRow.new_in_prev_period || 0);
+  const enrolledInPeriod = Number(membershipRow.enrolled_in_period || 0);
+  const enrolledInPrevPeriod = Number(membershipRow.enrolled_in_prev_period || 0);
+
+  const newInPeriod = newGymUsersInPeriod;
+  const newInPrevPeriod = newGymUsersInPrevPeriod;
+
+  // Active member growth compares cumulative active members at end of period vs end of previous period
+  const activeMemberGrowth = computeDeltaPct(activeAsOfEnd, activeAsOfPrevEnd);
+  const newMemberGrowth = computeDeltaPct(newInPeriod, newInPrevPeriod);
+
+  const receiptRow = receiptRevenueRows[0] || {};
+  const useReceiptRevenue = Number(receiptRow.total_receipts || 0) > 0;
+  const fallbackRevRow = planRevenueFallbackRows[0] || {};
+  const periodRevenue = useReceiptRevenue
+    ? Number(receiptRow.period_revenue || 0)
+    : Number(fallbackRevRow.period_revenue || 0);
+  const prevPeriodRevenue = useReceiptRevenue
+    ? Number(receiptRow.prev_period_revenue || 0)
+    : Number(fallbackRevRow.prev_period_revenue || 0);
+  const periodReceiptCount = Number(receiptRow.period_receipt_count || 0);
 
   let activePct = 0;
   let expiringPct = 0;
@@ -850,8 +1181,12 @@ export const getGymDashboardOverview = async (
   const membershipPercentage =
     totalMembers > 0 ? Math.min(100, Math.round((activeMemberships / totalMembers) * 100)) : 0;
 
+  const periodAttRow = periodAttendanceRows[0] || {};
   const todayAttRow = todayAttendanceRows[0] || {};
+  const periodCheckins = Number(periodAttRow.period_checkins || 0);
+  const periodUnique = Number(periodAttRow.period_unique || 0);
   const todayCheckins = Number(todayAttRow.today_checkins || 0);
+  const todayUnique = Number(todayAttRow.today_unique || 0);
 
   const maxBucketVal = Math.max(
     ...attendanceSeriesRows.map((r) => Number(r.checkins || 0)),
@@ -873,8 +1208,8 @@ export const getGymDashboardOverview = async (
   const cmp = attendanceCompareRows[0] || {};
   const totalCheckins = Number(cmp.cur_checkins || 0);
   const uniqueMembers = Number(cmp.cur_unique || 0);
-  const curDays = Math.max(1, Number(cmp.cur_days || elapsedDaysInPeriod));
-  const prevDays = Math.max(1, Number(cmp.prev_days || curDays));
+  const curDays = Math.max(1, chartRange.curDays);
+  const prevDays = Math.max(1, chartRange.prevDays);
   const rawAvg = totalCheckins / curDays;
   const avgPerDay =
     totalCheckins === 0
@@ -884,38 +1219,64 @@ export const getGymDashboardOverview = async (
         : Number(rawAvg.toFixed(1));
   const prevAvgPerDay = Number(cmp.prev_checkins || 0) / prevDays;
 
-  const mergedActivities = [
-    ...recentCheckinsRows.map((r) => ({
-      id: `checkin-${r.id}`,
-      type: 'checkin',
-      title: 'Member checked in',
-      subtitle: `${r.member_name || 'Member'}${r.method ? ` (${String(r.method).toUpperCase()})` : ''}`,
-      timestamp: r.event_at,
-      isToday: Boolean(r.is_today)
-    })),
-    ...recentPaymentsRows.map((r) => ({
-      id: `payment-${r.id}`,
-      type: 'payment',
-      title: 'Payment received',
-      subtitle: `₹${Number(r.amount || 0).toLocaleString('en-IN')} • ${r.member_name || 'Member'}${r.payment_mode ? ` (${r.payment_mode})` : ''}`,
-      timestamp: r.event_at,
-      isToday: Boolean(r.is_today)
-    })),
-    ...recentEnrollmentsRows.map((r) => ({
-      id: `enroll-${r.id}`,
-      type: 'enrollment',
-      title: 'Plan enrollment',
-      subtitle: `${r.member_name || 'Member'} — ${r.plan_name || 'Membership Plan'}`,
-      timestamp: r.event_at,
-      isToday: Boolean(r.is_today)
-    }))
-  ]
-    .filter((ev) => ev.timestamp)
-    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+  const mapActivityRows = (checkins, payments, enrollments) =>
+    [
+      ...checkins.map((r) => ({
+        id: `checkin-${r.id}`,
+        type: 'checkin',
+        title: 'Member checked in',
+        subtitle: `${r.member_name || 'Member'}${r.method ? ` (${String(r.method).toUpperCase()})` : ''}`,
+        timestamp: r.event_at,
+        isToday: Boolean(r.is_today)
+      })),
+      ...payments.map((r) => ({
+        id: `payment-${r.id}`,
+        type: 'payment',
+        title: 'Payment received',
+        subtitle: `₹${Number(r.amount || 0).toLocaleString('en-IN')} • ${r.member_name || 'Member'}${r.payment_mode ? ` (${r.payment_mode})` : ''}`,
+        timestamp: r.event_at,
+        isToday: Boolean(r.is_today)
+      })),
+      ...enrollments.map((r) => ({
+        id: `enroll-${r.id}`,
+        type: 'enrollment',
+        title: 'Plan enrollment',
+        subtitle: `${r.member_name || 'Member'} — ${r.plan_name || 'Membership Plan'}`,
+        timestamp: r.event_at,
+        isToday: Boolean(r.is_today)
+      }))
+    ]
+      .filter((ev) => ev.timestamp)
+      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
-  const todayEvents = mergedActivities.filter((e) => e.isToday);
+  const periodActivities = mapActivityRows(
+    periodCheckinsRows,
+    periodPaymentsRows,
+    periodEnrollmentsRows
+  );
+  const fallbackRecentActivities = mapActivityRows(
+    recentCheckinsRows,
+    recentPaymentsRows,
+    recentEnrollmentsRows
+  );
+
+  const hasPeriodActivities = periodActivities.length > 0;
 
   return {
+    filter: {
+      period: periodRange.key,
+      label: periodRange.label,
+      startDate: periodRange.startDate,
+      endDate: periodRange.endDate,
+      prevStartDate: periodRange.prevStartDate,
+      prevEndDate: periodRange.prevEndDate,
+      comparisonLabel: periodRange.comparisonLabel,
+      shortPrevLabel: periodRange.shortPrevLabel,
+      revenueTitle: periodRange.revenueTitle,
+      checkinsTitle: periodRange.checkinsTitle,
+      newMembersSubLabel: periodRange.newMembersSubLabel,
+      activityTitle: periodRange.activityTitle
+    },
     context: {
       gymId: numericGymId,
       branchId: numericBranchId,
@@ -926,17 +1287,27 @@ export const getGymDashboardOverview = async (
     kpis: {
       activeMembers,
       totalMembers,
-      newMembersThisMonth: newThisMonth,
-      newMembersLastMonth: newLastMonth,
-      activeMemberGrowth: computeDeltaPct(newThisMonth, newLastMonth),
-      monthlyRevenue,
-      lastMonthRevenue,
-      revenueGrowth: computeDeltaPct(monthlyRevenue, lastMonthRevenue),
+      newMembersThisMonth: newInPeriod,
+      newMembersLastMonth: newInPrevPeriod,
+      newMembersInPeriod: newInPeriod,
+      newMembersInPrevPeriod: newInPrevPeriod,
+      enrolledInPeriod,
+      enrolledInPrevPeriod,
+      activeMemberGrowth,
+      newMemberGrowth,
+      monthlyRevenue: periodRevenue,
+      lastMonthRevenue: prevPeriodRevenue,
+      periodRevenue,
+      prevPeriodRevenue,
+      periodReceiptCount,
+      revenueGrowth: computeDeltaPct(periodRevenue, prevPeriodRevenue),
       activeMemberships,
       membershipPercentage,
       todayCheckins,
-      todayUnique: Number(todayAttRow.today_unique || 0),
-      lastCheckinAt: todayAttRow.last_checkin_at || null,
+      todayUnique,
+      periodCheckins,
+      periodUnique,
+      lastCheckinAt: periodAttRow.last_checkin_at || todayAttRow.last_checkin_at || null,
       activeHealthy,
       expiringSoon,
       expiredCount,
@@ -950,7 +1321,8 @@ export const getGymDashboardOverview = async (
       }
     },
     attendance: {
-      timeframe: normalizedTimeframe,
+      timeframe: chartRange.key,
+      label: chartRange.label,
       method: normalizedMethod,
       series,
       summary: {
@@ -960,13 +1332,15 @@ export const getGymDashboardOverview = async (
         checkinsDeltaPct: computeDeltaPct(totalCheckins, cmp.prev_checkins),
         avgDeltaPct: computeDeltaPct(avgPerDay, prevAvgPerDay),
         uniqueDeltaPct: computeDeltaPct(uniqueMembers, cmp.prev_unique),
-        comparisonLabel
+        comparisonLabel: chartRange.comparisonLabel
       }
     },
     activities: {
-      scope: todayEvents.length > 0 ? 'today' : 'recent',
-      todayCount: todayEvents.length,
-      items: (todayEvents.length > 0 ? todayEvents : mergedActivities).slice(0, 5)
+      scope: hasPeriodActivities ? 'period' : 'recent',
+      title: hasPeriodActivities ? periodRange.activityTitle : 'Recent Activity',
+      periodCount: periodActivities.length,
+      todayCount: periodActivities.filter((e) => e.isToday).length,
+      items: (hasPeriodActivities ? periodActivities : fallbackRecentActivities).slice(0, 6)
     },
     upcomingRenewals: upcomingRenewalsRows.map((r) => ({
       id: r.id,

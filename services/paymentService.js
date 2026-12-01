@@ -198,6 +198,8 @@ class PaymentService {
           existingUserPlanId: existingUserPlanId,
           paymentAccountId: paymentAccount ? paymentAccount.id : null,
           provider: gatewayResult ? gatewayResult.provider : null,
+          environment: gatewayResult ? gatewayResult.environment : null,
+          apiFor: gatewayResult ? gatewayResult.apiFor : null,
           paymentSessionId: gatewayResult ? gatewayResult.paymentSessionId : null,
           paymentLink: gatewayResult ? gatewayResult.paymentLink : null,
           qrCode: gatewayResult ? gatewayResult.qrCode : null
@@ -211,6 +213,8 @@ class PaymentService {
         isRenewal: isRenewal,
         discountedPrice,
         provider: gatewayResult ? gatewayResult.provider : 'offline',
+        environment: gatewayResult ? gatewayResult.environment : null,
+        apiFor: gatewayResult ? gatewayResult.apiFor : null,
         accountName: paymentAccount ? paymentAccount.name : null,
         key: paymentAccount?.apiKey || paymentAccount?.appId || process.env.RAZORPAY_KEY_ID,
         payment_session_id: gatewayResult ? gatewayResult.paymentSessionId : null,
@@ -305,7 +309,13 @@ class PaymentService {
             gatewayOrderId: orderId,
             gatewayPaymentId: paymentId,
             gatewaySignature: signature,
-            transactionNo: walletTransaction.razorpayOrderId
+            transactionNo: walletTransaction.razorpayOrderId,
+            rawInitResponse: {
+              payment_session_id: walletTransaction.metadata?.paymentSessionId || null,
+              link_url: walletTransaction.metadata?.paymentLink || null,
+            },
+            transactionId: walletTransaction.id,
+            gymId,
           });
           isVerified = verifyResult.isSuccess;
         } else if (process.env.RAZORPAY_KEY_SECRET && signature && orderId && paymentId) {
