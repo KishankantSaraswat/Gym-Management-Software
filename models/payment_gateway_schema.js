@@ -101,7 +101,7 @@ export const ClientPaymentGatewayMapping = sequelize.define('ClientPaymentGatewa
 });
 
 // 5. Payment Transaction
-export const PaymentTransaction = sequelize.define('PaymentTransaction', {
+export const PaymentTransaction = sequelize.define('GatewayPaymentTransaction', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   transactionNo: { type: DataTypes.STRING(100), allowNull: false, unique: true, field: 'transaction_no' },
   gymId: { type: DataTypes.INTEGER, allowNull: false, field: 'gym_id' },
@@ -172,7 +172,7 @@ export const PaymentWebhookLog = sequelize.define('PaymentWebhookLog', {
 });
 
 // 8. Payment Refund
-export const PaymentRefund = sequelize.define('PaymentRefund', {
+export const PaymentRefund = sequelize.define('GatewayPaymentRefund', {
   id: { type: DataTypes.INTEGER, autoIncrement: true, primaryKey: true },
   transactionId: { type: DataTypes.INTEGER, allowNull: false, field: 'transaction_id' },
   refundNo: { type: DataTypes.STRING(100), allowNull: false, unique: true, field: 'refund_no' },
