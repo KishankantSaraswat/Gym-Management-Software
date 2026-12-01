@@ -57,9 +57,11 @@ app.use(cors({
     'https://gymhoodbackend.onrender.com',
     'https://gymhood-partner-app.onrender.com',
     'https://gymshodd-partner-app.netlify.app',
-    'https://www.gymshood.com'
+    'https://www.gymshood.com',
+    'https://equal-coral-seal-16.hostingersite.com',
+    'https://courtly-royalblue-oyster-11.hostingersite.com'
   ],
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   credentials: true
 }));
 
