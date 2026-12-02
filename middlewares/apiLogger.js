@@ -42,17 +42,45 @@ export const loggerConfig = {
 const SENSITIVE_KEY_REGEX = /^(password|confirmpassword|token|accesstoken|refreshtoken|authorization|cookie|set-cookie|secret|apikey|otp|fcmtoken|smtp_password|password_sms_api|serverkey|senderkey|acesstoken|api_access_token|razorpay_key_secret|google_client_secret)$/i;
 
 /**
+ * Safely serialize objects that may contain circular references or BigInts
+ */
+function safeJsonStringify(value) {
+  const seen = new WeakSet();
+  try {
+    return JSON.stringify(value, (_key, val) => {
+      if (typeof val === 'bigint') {
+        return val.toString();
+      }
+      if (typeof val === 'object' && val !== null) {
+        if (seen.has(val)) {
+          return '[Circular]';
+        }
+        seen.add(val);
+      }
+      return val;
+    });
+  } catch (err) {
+    return JSON.stringify({ serializationError: err.message });
+  }
+}
+
+/**
  * Recursively redact sensitive values from objects or arrays
  */
-export function redactSensitiveData(data, depth = 0) {
+export function redactSensitiveData(data, depth = 0, seen = new WeakSet()) {
   if (depth > 8 || data === null || data === undefined) return data;
 
   if (typeof data !== 'object') {
     return data;
   }
 
+  if (seen.has(data)) {
+    return '[Circular]';
+  }
+  seen.add(data);
+
   if (Array.isArray(data)) {
-    return data.map(item => redactSensitiveData(item, depth + 1));
+    return data.map(item => redactSensitiveData(item, depth + 1, seen));
   }
 
   const redacted = {};
@@ -60,7 +88,7 @@ export function redactSensitiveData(data, depth = 0) {
     if (SENSITIVE_KEY_REGEX.test(key.trim())) {
       redacted[key] = '***MASKED***';
     } else if (typeof val === 'object' && val !== null) {
-      redacted[key] = redactSensitiveData(val, depth + 1);
+      redacted[key] = redactSensitiveData(val, depth + 1, seen);
     } else {
       redacted[key] = val;
     }
@@ -73,11 +101,7 @@ export function redactSensitiveData(data, depth = 0) {
  */
 export function truncatePayload(str, limit = loggerConfig.bodyLimit) {
   if (typeof str !== 'string') {
-    try {
-      str = JSON.stringify(str);
-    } catch {
-      str = String(str);
-    }
+    str = safeJsonStringify(str) ?? String(str);
   }
   if (str.length > limit) {
     return str.slice(0, limit) + ` ... [TRUNCATED ${str.length - limit} bytes]`;
@@ -278,7 +302,7 @@ function printProductionJsonLog(logData) {
     resBody: loggerConfig.logResponseBody ? (typeof logData.resBody === 'string' ? logData.resBody.slice(0, 1000) : logData.resBody) : undefined,
     error: logData.error ? { message: logData.error.message, name: logData.error.name } : undefined
   };
-  console.log(JSON.stringify(jsonRecord));
+  console.log(safeJsonStringify(jsonRecord));
 }
 
 /**
@@ -328,46 +352,50 @@ export const apiRequestLogger = (req, res, next) => {
     if (isLogged) return;
     isLogged = true;
 
-    const diff = process.hrtime(startTime);
-    const durationMs = Math.round((diff[0] * 1e3 + diff[1] * 1e-6) * 100) / 100;
+    try {
+      const diff = process.hrtime(startTime);
+      const durationMs = Math.round((diff[0] * 1e3 + diff[1] * 1e-6) * 100) / 100;
 
-    const queries = activeQueriesByReq.get(requestId) || [];
-    activeQueriesByReq.delete(requestId);
+      const queries = activeQueriesByReq.get(requestId) || [];
+      activeQueriesByReq.delete(requestId);
 
-    const clientIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || req.socket.remoteAddress || 'unknown';
-    const reqContentType = req.headers['content-type'] || '';
-    const resContentType = res.getHeader('content-type') || '';
-    const resSize = res.getHeader('content-length') || (capturedResponseBody ? Buffer.byteLength(typeof capturedResponseBody === 'string' ? capturedResponseBody : JSON.stringify(capturedResponseBody)) : 0);
+      const clientIp = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || req.socket.remoteAddress || 'unknown';
+      const reqContentType = req.headers['content-type'] || '';
+      const resContentType = res.getHeader('content-type') || '';
+      const resSize = res.getHeader('content-length') || (capturedResponseBody ? Buffer.byteLength(typeof capturedResponseBody === 'string' ? capturedResponseBody : safeJsonStringify(capturedResponseBody)) : 0);
 
-    const redactedHeaders = redactSensitiveData(req.headers);
-    const redactedQuery = redactSensitiveData(req.query);
-    const redactedReqBody = loggerConfig.logRequestBody && req.body ? redactSensitiveData(req.body) : null;
-    const redactedResBody = loggerConfig.logResponseBody && capturedResponseBody !== null ? redactSensitiveData(capturedResponseBody) : null;
+      const redactedHeaders = redactSensitiveData(req.headers);
+      const redactedQuery = redactSensitiveData(req.query);
+      const redactedReqBody = loggerConfig.logRequestBody && req.body ? redactSensitiveData(req.body) : null;
+      const redactedResBody = loggerConfig.logResponseBody && capturedResponseBody !== null ? redactSensitiveData(capturedResponseBody) : null;
 
-    const logData = {
-      timestamp: new Date().toISOString(),
-      requestId,
-      method: req.method,
-      url: req.originalUrl || req.url,
-      statusCode: res.statusCode,
-      durationMs,
-      clientIp,
-      reqContentType,
-      reqHeaders: redactedHeaders,
-      queryParams: redactedQuery,
-      reqBody: redactedReqBody,
-      resContentType: String(resContentType),
-      resSize,
-      resBody: redactedResBody,
-      queries: loggerConfig.logDbQueries ? queries : [],
-      error: err || req.__loggedError || null,
-      isSlow: durationMs >= loggerConfig.slowRequestMs
-    };
+      const logData = {
+        timestamp: new Date().toISOString(),
+        requestId,
+        method: req.method,
+        url: req.originalUrl || req.url,
+        statusCode: res.statusCode,
+        durationMs,
+        clientIp,
+        reqContentType,
+        reqHeaders: redactedHeaders,
+        queryParams: redactedQuery,
+        reqBody: redactedReqBody,
+        resContentType: String(resContentType),
+        resSize,
+        resBody: redactedResBody,
+        queries: loggerConfig.logDbQueries ? queries : [],
+        error: err || req.__loggedError || null,
+        isSlow: durationMs >= loggerConfig.slowRequestMs
+      };
 
-    if (loggerConfig.isProduction) {
-      printProductionJsonLog(logData);
-    } else {
-      printTerminalLog(logData);
+      if (loggerConfig.isProduction) {
+        printProductionJsonLog(logData);
+      } else {
+        printTerminalLog(logData);
+      }
+    } catch (logErr) {
+      console.error('[apiLogger] Failed to log request:', logErr.message);
     }
   };
 
