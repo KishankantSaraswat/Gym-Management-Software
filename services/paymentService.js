@@ -550,7 +550,20 @@ class PaymentService {
    * Uses a nested transaction (SAVEPOINT) so accounting errors never roll back a verified payment.
    */
   async recordAppPlanFinancials(
-    { userId, gym, plan, finalUserPlan, walletTransaction, paymentAccount, orderId, paymentId, isRenewal, durationDays },
+    {
+      userId,
+      gym,
+      plan,
+      finalUserPlan,
+      walletTransaction,
+      paymentAccount,
+      orderId,
+      paymentId,
+      isRenewal,
+      durationDays,
+      paymentMode = 'online_gateway',
+      receivedBy = null
+    },
     parentTransaction
   ) {
     const totalAmount = Number(walletTransaction?.amount || 0);
@@ -588,11 +601,14 @@ class PaymentService {
         const suffix = `${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
         const invoiceNo = `INV-${targetGymId}-${suffix}`;
         const receiptNo = `RCT-${targetGymId}-${suffix}`;
-        const providerName = String(
-          paymentAccount?.provider?.code ||
-          walletTransaction.metadata?.provider ||
-          'ONLINE_GATEWAY'
-        ).toUpperCase();
+        const isCash = paymentMode === 'cash';
+        const providerName = isCash
+          ? 'CASH'
+          : String(
+              paymentAccount?.provider?.code ||
+              walletTransaction.metadata?.provider ||
+              'ONLINE_GATEWAY'
+            ).toUpperCase();
 
         const invoice = await BillingInvoice.create({
           gymId: targetGymId,
@@ -604,10 +620,10 @@ class PaymentService {
           discountAmount: '0.00',
           taxAmount: '0.00',
           totalAmount: totalAmount.toFixed(2),
-          amountPaid: totalAmount.toFixed(2),
-          balanceDue: '0.00',
+          paidAmount: totalAmount.toFixed(2),
+          dueAmount: '0.00',
           status: 'PAID',
-          issuedAt: now,
+          invoiceDate: now,
           dueDate: now,
           notes: `App ${isRenewal ? 'renewal' : 'purchase'} for ${plan.name} (${finalUserPlan?.id || ''})`
         }, { transaction: t });
@@ -633,7 +649,7 @@ class PaymentService {
           memberName,
           isFuturePeriod: false,
           revenueAccountCode: isRenewal ? '4020' : '4010',
-          createdBy: userId
+          createdBy: receivedBy || userId
         }, t);
 
         const receipt = await PaymentReceipt.create({
@@ -642,12 +658,12 @@ class PaymentService {
           memberId: userId,
           invoiceId: invoice.id,
           receiptNo,
-          paymentMode: 'online_gateway',
+          paymentMode: isCash ? 'cash' : 'online_gateway',
           paymentMethod: providerName,
           providerName,
           amount: totalAmount.toFixed(2),
           status: 'CONFIRMED',
-          receivedBy: userId,
+          receivedBy: receivedBy || userId,
           referenceNo: paymentId || orderId || walletTransaction.razorpayOrderId || receiptNo,
           paidAt: now,
           notes: `App ${isRenewal ? 'renewal' : 'purchase'} via ${providerName}`
@@ -667,11 +683,11 @@ class PaymentService {
           invoiceNo: invoice.invoiceNo,
           receiptNo: receipt.receiptNo,
           memberName,
-          createdBy: userId
+          createdBy: receivedBy || userId
         }, t);
       });
     } catch (finErr) {
-      console.error('[AppPlanFinancials] Non-fatal accounting entry error:', finErr.message);
+      console.error('[AppPlanFinancials] Non-fatal accounting entry error:', finErr);
     }
   }
 
@@ -845,6 +861,21 @@ class PaymentService {
           isCashPaymentLog: true,
           isRenewal: isRenewal
         }
+      }, t);
+
+      await this.recordAppPlanFinancials({
+        userId: walletTransaction.userId,
+        gym,
+        plan,
+        finalUserPlan,
+        walletTransaction,
+        paymentAccount: null,
+        orderId: `CASH_${walletTransaction.id}`,
+        paymentId: `CASH_${walletTransaction.id}`,
+        isRenewal,
+        durationDays,
+        paymentMode: 'cash',
+        receivedBy: gymOwnerId
       }, t);
 
       // Email notification out of transaction
