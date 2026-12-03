@@ -573,12 +573,14 @@ class PaymentService {
       await sequelize.transaction({ transaction: parentTransaction }, async (t) => {
         const {
           GymMaster,
-          GymBranchMaster,
+          GymBranchMaster
+        } = await import('../models/index.js');
+        const {
           BillingInvoice,
           BillingInvoiceItem,
           PaymentReceipt,
           PaymentAllocation
-        } = await import('../models/index.js');
+        } = await import('../models/financial_management_schema.js');
         const financialLedgerService = (await import('./financialLedgerService.js')).default;
 
         const targetGymId = gym.clientId || gym.id;
