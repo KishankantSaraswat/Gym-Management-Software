@@ -316,6 +316,21 @@ export const handleRazorpayWebhook = catchAsyncErrors(async (req, res, next) => 
           adminLabel: 'Razorpay Webhook'
         });
         console.log(`[Razorpay Webhook] ✅ Activated SaaS subscription for company ${saasTxn.companyId || saasTxn.gymId}`);
+      } else {
+        const { WalletTransaction } = await import('../models/index.js');
+        const transaction = await WalletTransaction.findOne({
+          where: { razorpayOrderId: orderId }
+        });
+
+        if (transaction && transaction.status === 'Pending') {
+          const paymentService = (await import('../services/paymentService.js')).default;
+          await paymentService.verifyPlanPayment(transaction.userId, {
+            gateway_order_id: orderId,
+            gateway_payment_id: String(paymentId),
+            walletTransactionId: transaction.id
+          });
+          console.log(`[Razorpay Webhook] ✅ Successfully verified plan for transaction ${transaction.id}, user ${transaction.userId}`);
+        }
       }
     } catch (procErr) {
       console.error('[Razorpay Webhook] Processing error:', procErr.message);
