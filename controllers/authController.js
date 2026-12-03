@@ -7,6 +7,7 @@ import sessionService from "../services/sessionService.js";
 import masterAuthzService from "../services/masterAuthzService.js";
 import auditService from "../services/auditService.js";
 import { GymUser, UserPlan, UserGymMapping, Gym } from "../models/index.js";
+import path from "path";
 
 /**
  * Helper to resolve user's primary gymId if not explicitly provided in login payload
@@ -233,6 +234,69 @@ export const updateUserProfile = catchAsyncErrors(async (req, res, next) => {
   res.status(200).json({
     success: true,
     message: "Profile updated successfully",
+    user,
+  });
+});
+
+export const prepareUserAvatarUpload = catchAsyncErrors(async (req, res, next) => {
+  req.uploadFolder = "user";
+
+  let resolvedClientId =
+    req.authContext?.company_id ??
+    req.gym?.clientId ??
+    req.gym?.id ??
+    req.user?.companyId ??
+    req.user?.clientId ??
+    req.headers["x-client-id"] ??
+    req.query?.clientId ??
+    null;
+
+  if (!resolvedClientId && req.user?.id) {
+    const latestPlan = await UserPlan.findOne({
+      where: { userId: req.user.id },
+      include: [{ model: Gym, as: "gym", attributes: ["id", "clientId"], required: false }],
+      order: [["id", "DESC"]],
+    }).catch(() => null);
+
+    resolvedClientId =
+      latestPlan?.gym?.clientId || latestPlan?.gym?.id || latestPlan?.gymId || null;
+
+    if (!resolvedClientId) {
+      const gymId = await resolveDefaultUserGymId(req.user.id);
+      if (gymId) {
+        const gym = await Gym.findByPk(gymId, { attributes: ["id", "clientId"] }).catch(() => null);
+        resolvedClientId = gym?.clientId || gym?.id || gymId;
+      }
+    }
+  }
+
+  if (resolvedClientId !== null && resolvedClientId !== undefined && String(resolvedClientId).trim() !== "") {
+    req.uploadClientId = resolvedClientId;
+  }
+
+  next();
+});
+
+export const uploadUserProfilePicture = catchAsyncErrors(async (req, res, next) => {
+  if (!req.file) {
+    return next(new ErrorHandler("No profile image uploaded.", 400));
+  }
+
+  const uploadsPath = path.join(process.cwd(), "uploads");
+  const relativePath = path.relative(uploadsPath, req.file.path).split(path.sep).join("/");
+  const fileUrl = `/files/${relativePath}`;
+  const profilePicture = { url: fileUrl, public_id: null };
+
+  const user = await authService.updateUserProfile(req.user.id, {
+    profile_picture: profilePicture,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: "Profile picture updated successfully",
+    url: fileUrl,
+    path: relativePath,
+    profile_picture: profilePicture,
     user,
   });
 });

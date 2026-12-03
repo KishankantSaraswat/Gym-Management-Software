@@ -34,7 +34,7 @@ import paymentGatewayRouter from "./routes/paymentGatewayRoutes.js";
 import notificationRouter from "./routes/notification.routes.js";
 import planRouter from "./routes/planRoutes.js";
 import { upload } from "./middlewares/multer.js";
-import { isAuthenticated } from "./middlewares/authMiddleware.js";
+import { isAuthenticated, optionalAuth } from "./middlewares/authMiddleware.js";
 
 export const app = express();
 
@@ -144,19 +144,19 @@ app.get("/ping", (req, res) => {
 });
 
 // Real-time File Upload Route (integrated from fileServer)
-app.post("/upload", upload.single('file'), (req, res) => {
+app.post("/upload", optionalAuth, upload.single('file'), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ success: false, error: 'No file uploaded' });
   }
 
-  // const fileUrl = `${req.protocol}://${req.get('host')}/files/${req.file.filename}`;
-  const fileUrl = `/files/${req.file.filename}`;
-
+  const relativePath = path.relative(uploadsPath, req.file.path).split(path.sep).join('/');
+  const fileUrl = `/files/${relativePath}`;
 
   res.status(201).json({
     success: true,
     message: 'File uploaded successfully',
     filename: req.file.filename,
+    path: relativePath,
     url: fileUrl
   });
 });

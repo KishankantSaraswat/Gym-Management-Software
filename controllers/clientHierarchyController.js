@@ -661,7 +661,7 @@ export const getClientCompanyUsers = catchAsyncErrors(async (req, res, next) => 
     where.id = { [Op.ne]: currentUser.id };
   } else if (currentUser?.id) {
     // 2. Regular User/Staff: sees only users down in their hierarchy (created by them or managed by them)
-    const [subordinates] = await sequelize.query(`
+    const subordinates = await sequelize.query(`
       WITH RECURSIVE subordinate_users AS (
         SELECT id FROM client_company_user 
         WHERE (cr_usr = :userId OR manager_id = :userId) AND company_id = :companyId
@@ -676,7 +676,7 @@ export const getClientCompanyUsers = catchAsyncErrors(async (req, res, next) => 
       type: sequelize.QueryTypes.SELECT
     });
 
-    const subordinateIds = subordinates.map(s => s.id);
+    const subordinateIds = Array.isArray(subordinates) ? subordinates.map(s => s.id) : [];
 
     if (subordinateIds.length === 0) {
       return res.status(200).json({

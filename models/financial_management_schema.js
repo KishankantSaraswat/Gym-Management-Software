@@ -269,6 +269,7 @@ FinancialJournalEntry.init(
     status: { type: DataTypes.STRING(32), allowNull: false, defaultValue: "POSTED" }, // POSTED, DRAFT, VOIDED
     isRecurring: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: "is_recurring" },
     recurringInterval: { type: DataTypes.STRING(32), field: "recurring_interval" }, // MONTHLY, WEEKLY, QUARTERLY
+    reversedEntryId: { type: DataTypes.INTEGER, allowNull: true, field: "reversed_entry_id" },
     reversalReason: { type: DataTypes.TEXT, field: "reversal_reason" },
     createdBy: { type: DataTypes.INTEGER, field: "created_by" }
   },

@@ -117,7 +117,82 @@ export const registerGymService = async (userData, gymData) => {
   });
 };
 
-export const addUpdateGymMediaService = async (userId, mediaData) => {
+/**
+ * Resolve and authorize the target Gym record for media updates across both
+ * legacy single-gym owners and multi-tenant ClientCompanyUser/GymBranchMaster accounts.
+ */
+async function resolveAuthorizedGymForMedia(userId, context = {}, transaction) {
+  const { gymId, user, branchContext, isClientCompanyUser } = context;
+  const parsedGymId = gymId ? Number(gymId) : null;
+
+  if (parsedGymId && !Number.isNaN(parsedGymId)) {
+    let gym = await gymRepo.findGymById(parsedGymId, { transaction });
+    if (gym) {
+      const isLegacyOwner = Number(gym.ownerId) === Number(userId);
+      const isCompanyMember = Boolean(
+        isClientCompanyUser &&
+        user &&
+        (
+          Number(gym.clientId) === Number(user.companyId) ||
+          branchContext?.availableBranches?.some(b => Number(b.id) === parsedGymId)
+        )
+      );
+      if (isLegacyOwner || isCompanyMember) {
+        return gym;
+      }
+    }
+
+    if (isClientCompanyUser && user) {
+      const { GymBranchMaster } = await import('../models/index.js');
+      const branch = await GymBranchMaster.findByPk(parsedGymId, { transaction });
+      const belongsToCompany = branch && (
+        Number(branch.companyId) === Number(user.companyId) ||
+        Number(branch.gymId) === Number(user.companyId) ||
+        branchContext?.availableBranches?.some(b => Number(b.id) === parsedGymId)
+      );
+
+      if (belongsToCompany) {
+        const company = await ClientCompanyMaster.findByPk(user.companyId, { transaction });
+        let fallbackOwnerId = company?.client_id || null;
+        if (fallbackOwnerId) {
+          const ownerExists = await User.findByPk(fallbackOwnerId, { attributes: ['id'], transaction });
+          if (!ownerExists) fallbackOwnerId = null;
+        }
+        if (!fallbackOwnerId) {
+          const anyUser = await User.findOne({ attributes: ['id'], order: [['id', 'ASC']], transaction });
+          fallbackOwnerId = anyUser?.id;
+        }
+
+        if (fallbackOwnerId) {
+          [gym] = await Gym.findOrCreate({
+            where: { id: branch.id },
+            defaults: {
+              id: branch.id,
+              clientId: branch.companyId || branch.gymId || user.companyId,
+              name: branch.branchName || company?.name || 'Gym Branch',
+              address: branch.address || company?.address || 'N/A',
+              latitude: branch.latitude ?? 0,
+              longitude: branch.longitude ?? 0,
+              pincode: branch.pincode || null,
+              capacity: branch.capacity || 50,
+              openTime: branch.openTime || '06:00',
+              closeTime: branch.closeTime || '22:00',
+              contactEmail: branch.contactEmail || company?.email || user.email || 'info@gymshood.com',
+              phone: branch.phone || company?.phone || '0000000000',
+              ownerId: fallbackOwnerId
+            },
+            transaction
+          });
+          return gym;
+        }
+      }
+    }
+  }
+
+  return await gymRepo.findGymByOwnerId(userId, { transaction });
+}
+
+export const addUpdateGymMediaService = async (userId, mediaData, context = {}) => {
   return await sequelize.transaction(async (t) => {
     const {
       mediaUrls = [],
@@ -130,11 +205,15 @@ export const addUpdateGymMediaService = async (userId, mediaData) => {
       trainerTeamPhotoUrl
     } = mediaData;
 
-    if (!Array.isArray(mediaUrls) || (logoUrl && typeof logoUrl !== 'string')) {
+    if ((mediaUrls !== undefined && mediaUrls !== null && !Array.isArray(mediaUrls)) || (logoUrl && typeof logoUrl !== 'string')) {
       throw new ErrorHandler("Invalid media data format", 400);
     }
 
-    const gym = await gymRepo.findGymByOwnerId(userId, { transaction: t });
+    const safeMediaUrls = Array.isArray(mediaUrls)
+      ? mediaUrls.filter(url => typeof url === 'string' && url.trim() !== "")
+      : [];
+
+    const gym = await resolveAuthorizedGymForMedia(userId, context, t);
     if (!gym) {
       throw new ErrorHandler("Gym not found or unauthorized", 404);
     }
@@ -142,7 +221,7 @@ export const addUpdateGymMediaService = async (userId, mediaData) => {
     let mediaDoc = await gymRepo.findGymMediaByGymId(gym.id, { transaction: t });
 
     if (mediaDoc) {
-      mediaDoc.mediaUrls = mediaUrls.filter(url => url.trim() !== "");
+      mediaDoc.mediaUrls = safeMediaUrls;
       if (logoUrl && logoUrl.trim() !== "") mediaDoc.logoUrl = logoUrl;
       if (bannerPhotoUrl) mediaDoc.bannerPhotoUrl = bannerPhotoUrl;
       if (frontPhotoUrl) mediaDoc.frontPhotoUrl = frontPhotoUrl;
@@ -155,7 +234,7 @@ export const addUpdateGymMediaService = async (userId, mediaData) => {
     } else {
       mediaDoc = await gymRepo.createGymMedia({
         gymId: gym.id,
-        mediaUrls: mediaUrls.filter(url => url.trim() !== ""),
+        mediaUrls: safeMediaUrls,
         logoUrl: logoUrl?.trim() || "",
         bannerPhotoUrl,
         frontPhotoUrl,
@@ -287,12 +366,18 @@ export const getGymsByOwnerService = async (user, bodyData = {}) => {
   }
 
   if (company) {
+    const [existingGym, mediaDoc] = await Promise.all([
+      gymRepo.findGymById(company.id),
+      gymRepo.findGymMediaByGymId(company.id)
+    ]);
+
     const companyGymObject = {
+      ...(existingGym ? existingGym.toJSON() : {}),
       id: company.id,
-      name: company.name,
-      contactEmail: company.email,
-      phone: company.mobile_no,
-      address: company.address,
+      name: existingGym?.name || company.name,
+      contactEmail: existingGym?.contactEmail || company.email,
+      phone: existingGym?.phone || company.mobile_no,
+      address: existingGym?.address || company.address,
       website: company.website,
       status: company.status ? 'active' : 'inactive',
       isVerified: true,
@@ -301,7 +386,8 @@ export const getGymsByOwnerService = async (user, bodyData = {}) => {
       isDeleted: false,
       ownerId: user.id,
       companyId: company.id,
-      company
+      company,
+      media: mediaDoc || null
     };
     return [companyGymObject];
   }

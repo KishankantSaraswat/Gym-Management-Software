@@ -1,6 +1,8 @@
 import * as userRepository from "../repositories/userRepository.js";
 import bcrypt from "bcrypt";
 import crypto from "crypto";
+import fs from "fs";
+import path from "path";
 import { sendEmail } from "../utils/sendEmail.js";
 import { generateForgotPasswordOtpEmailTemplate, generateLoginOtpEmailTemplate } from "../utils/emailTemplate.js";
 import { OAuth2Client } from "google-auth-library";
@@ -265,8 +267,40 @@ export const googleLogin = async (token, role) => {
   return user;
 };
 
+const deleteLocalUserPhotoIfExists = (oldProfilePicture) => {
+  try {
+    const rawUrl =
+      typeof oldProfilePicture === "string"
+        ? oldProfilePicture
+        : oldProfilePicture?.url;
+    if (!rawUrl || typeof rawUrl !== "string" || !rawUrl.startsWith("/files/")) {
+      return;
+    }
+
+    const uploadsRoot = path.resolve(process.cwd(), "uploads");
+    const relative = rawUrl.replace(/^\/files\//, "");
+    const resolvedPath = path.resolve(uploadsRoot, relative);
+    const normalizedRel = path.relative(uploadsRoot, resolvedPath).split(path.sep).join("/");
+
+    if (
+      resolvedPath.startsWith(uploadsRoot + path.sep) &&
+      (normalizedRel.includes("/user/") || normalizedRel.includes("/avatars/")) &&
+      fs.existsSync(resolvedPath)
+    ) {
+      fs.unlinkSync(resolvedPath);
+    }
+  } catch (err) {
+    console.warn("Could not delete previous user photo:", err.message);
+  }
+};
+
 export const updateUserProfile = async (userId, data) => {
-  const { name, phone, address, pincode } = data;
+  const { name, phone, address, pincode, profile_picture, profilePicture } = data;
+
+  const user = await userRepository.findUserById(userId);
+  if (!user) {
+    throw new ErrorHandler("User not found.", 404);
+  }
 
   const updateData = {};
   if (name !== undefined) {
@@ -280,12 +314,27 @@ export const updateUserProfile = async (userId, data) => {
   }
 
   if (address !== undefined || pincode !== undefined) {
-    const currentUser = await userRepository.findUserById(userId);
     if (address !== undefined) {
-      updateData.address = address ? address.trim() : currentUser?.address;
+      updateData.address = address ? address.trim() : user?.address;
     }
     if (pincode !== undefined) {
-      updateData.pincode = pincode ? pincode.trim() : currentUser?.pincode;
+      updateData.pincode = pincode ? pincode.trim() : user?.pincode;
+    }
+  }
+
+  const incomingPicture = profile_picture !== undefined ? profile_picture : profilePicture;
+  if (incomingPicture !== undefined) {
+    if (incomingPicture === null || incomingPicture === "") {
+      updateData.profile_picture = null;
+    } else if (typeof incomingPicture === "string") {
+      updateData.profile_picture = { url: incomingPicture.trim(), public_id: null };
+    } else if (typeof incomingPicture === "object" && incomingPicture.url) {
+      updateData.profile_picture = {
+        url: String(incomingPicture.url).trim(),
+        public_id: incomingPicture.public_id ?? null,
+      };
+    } else {
+      throw new ErrorHandler("Invalid profile picture format.", 400);
     }
   }
 
@@ -293,11 +342,23 @@ export const updateUserProfile = async (userId, data) => {
     throw new ErrorHandler("No valid fields to update.", 400);
   }
 
-  const user = await userRepository.findUserById(userId);
-  if (!user) {
-    throw new ErrorHandler("User not found.", 404);
-  }
+  const previousProfilePicture = user.profile_picture;
   await user.update(updateData);
+
+  if (incomingPicture !== undefined) {
+    const prevUrl =
+      typeof previousProfilePicture === "string"
+        ? previousProfilePicture
+        : previousProfilePicture?.url || null;
+    const nextUrl =
+      typeof updateData.profile_picture === "string"
+        ? updateData.profile_picture
+        : updateData.profile_picture?.url || null;
+    if (prevUrl && prevUrl !== nextUrl) {
+      deleteLocalUserPhotoIfExists(previousProfilePicture);
+    }
+  }
+
   return user;
 };
 

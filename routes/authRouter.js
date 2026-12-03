@@ -12,6 +12,8 @@ import {
   verifyResetOTP,
   googleLogin,
   updateUserProfile,
+  prepareUserAvatarUpload,
+  uploadUserProfilePicture,
   updateFcmToken,
   requestLoginOTP,
   loginWithOTP,
@@ -19,6 +21,7 @@ import {
 } from "../controllers/authController.js";
 import { adminLogin } from "../controllers/adminAuthController.js";
 import { isAuthenticated } from "../middlewares/authMiddleware.js";
+import { upload } from "../middlewares/multer.js";
 import { body, validationResult } from "express-validator";
 import ErrorHandler from "../middlewares/errorMiddlewares.js";
 const router = express.Router();
@@ -78,6 +81,20 @@ router.get("/profile", isAuthenticated, getUser);
 router.get("/me", isAuthenticated, getMe);
 router.post("/switch-gym", isAuthenticated, switchGym);
 router.put("/profile", isAuthenticated, updateUserProfile);
+router.put(
+  "/profile/picture",
+  isAuthenticated,
+  prepareUserAvatarUpload,
+  upload.single("file"),
+  uploadUserProfilePicture
+);
+router.post(
+  "/profile/picture",
+  isAuthenticated,
+  prepareUserAvatarUpload,
+  upload.single("file"),
+  uploadUserProfilePicture
+);
 router.post("/password/forgot", forgotPassword);
 router.post("/password/verify-reset-otp", verifyResetOTP);
 router.put("/password/reset", resetPassword);

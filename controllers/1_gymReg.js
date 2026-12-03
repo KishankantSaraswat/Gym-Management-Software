@@ -16,7 +16,12 @@ export const registerGym = catchAsyncErrors(async (req, res, next) => {
 });
 
 export const addUpdateGymMedia = catchAsyncErrors(async (req, res, next) => {
-  const mediaDoc = await gymService.addUpdateGymMediaService(req.user.id, req.body);
+  const mediaDoc = await gymService.addUpdateGymMediaService(req.user.id, req.body, {
+    gymId: req.params.gymId,
+    user: req.user,
+    branchContext: req.branchContext,
+    isClientCompanyUser: req.isClientCompanyUser
+  });
 
   res.status(200).json({
     success: true,
