@@ -444,6 +444,20 @@ class PaymentService {
 
         await paymentRepository.incrementUserBalance(gym.ownerId, gymShare, t);
 
+        // Post Financial Invoice, Payment Receipt, Allocation & Double-Entry Journals
+        await this.recordAppPlanFinancials({
+          userId,
+          gym,
+          plan,
+          finalUserPlan,
+          walletTransaction,
+          paymentAccount,
+          orderId,
+          paymentId,
+          isRenewal,
+          durationDays
+        }, t);
+
         // Immediate Real-Time Notifications for Payment Successful & Membership Renewed
         (async () => {
           try {
@@ -527,6 +541,137 @@ class PaymentService {
       }
 
       throw error;
+    }
+  }
+
+  /**
+   * Records BillingInvoice, PaymentReceipt, PaymentAllocation, and double-entry
+   * financial journal entries for mobile App plan purchases and renewals.
+   * Uses a nested transaction (SAVEPOINT) so accounting errors never roll back a verified payment.
+   */
+  async recordAppPlanFinancials(
+    { userId, gym, plan, finalUserPlan, walletTransaction, paymentAccount, orderId, paymentId, isRenewal, durationDays },
+    parentTransaction
+  ) {
+    const totalAmount = Number(walletTransaction?.amount || 0);
+    if (totalAmount <= 0) return;
+
+    try {
+      await sequelize.transaction({ transaction: parentTransaction }, async (t) => {
+        const {
+          GymMaster,
+          GymBranchMaster,
+          BillingInvoice,
+          BillingInvoiceItem,
+          PaymentReceipt,
+          PaymentAllocation
+        } = await import('../models/index.js');
+        const financialLedgerService = (await import('./financialLedgerService.js')).default;
+
+        const targetGymId = gym.clientId || gym.id;
+        const gymMaster = await GymMaster.findByPk(targetGymId, { attributes: ['id'], transaction: t });
+        if (!gymMaster) {
+          console.warn(`[AppPlanFinancials] Skipping accounting entry: gym_master ${targetGymId} not found.`);
+          return;
+        }
+
+        let validBranchId = null;
+        const candidateBranchId = plan.branchId || gym.id;
+        if (candidateBranchId) {
+          const branch = await GymBranchMaster.findByPk(candidateBranchId, { attributes: ['id'], transaction: t });
+          if (branch) validBranchId = branch.id;
+        }
+
+        const member = await User.findByPk(userId, { attributes: ['id', 'name'], transaction: t });
+        const memberName = member?.name || `Member #${userId}`;
+        const now = new Date();
+        const suffix = `${Date.now().toString().slice(-6)}-${Math.floor(100 + Math.random() * 900)}`;
+        const invoiceNo = `INV-${targetGymId}-${suffix}`;
+        const receiptNo = `RCT-${targetGymId}-${suffix}`;
+        const providerName = String(
+          paymentAccount?.provider?.code ||
+          walletTransaction.metadata?.provider ||
+          'ONLINE_GATEWAY'
+        ).toUpperCase();
+
+        const invoice = await BillingInvoice.create({
+          gymId: targetGymId,
+          branchId: validBranchId,
+          memberId: userId,
+          invoiceNo,
+          invoiceType: isRenewal ? 'RENEWAL' : 'NEW_MEMBERSHIP',
+          subtotal: totalAmount.toFixed(2),
+          discountAmount: '0.00',
+          taxAmount: '0.00',
+          totalAmount: totalAmount.toFixed(2),
+          amountPaid: totalAmount.toFixed(2),
+          balanceDue: '0.00',
+          status: 'PAID',
+          issuedAt: now,
+          dueDate: now,
+          notes: `App ${isRenewal ? 'renewal' : 'purchase'} for ${plan.name} (${finalUserPlan?.id || ''})`
+        }, { transaction: t });
+
+        await BillingInvoiceItem.create({
+          invoiceId: invoice.id,
+          itemType: isRenewal ? 'RENEWAL' : 'NEW_MEMBERSHIP',
+          itemReferenceId: plan.id,
+          description: `${plan.name} (${durationDays} Days)`,
+          quantity: 1,
+          unitPrice: totalAmount.toFixed(2),
+          discountAmount: '0.00',
+          taxAmount: '0.00',
+          totalAmount: totalAmount.toFixed(2)
+        }, { transaction: t });
+
+        await financialLedgerService.recordInvoiceIssuedJournal({
+          gymId: targetGymId,
+          branchId: validBranchId,
+          invoiceNo: invoice.invoiceNo,
+          totalAmount,
+          taxAmount: 0,
+          memberName,
+          isFuturePeriod: false,
+          revenueAccountCode: isRenewal ? '4020' : '4010',
+          createdBy: userId
+        }, t);
+
+        const receipt = await PaymentReceipt.create({
+          gymId: targetGymId,
+          branchId: validBranchId,
+          memberId: userId,
+          invoiceId: invoice.id,
+          receiptNo,
+          paymentMode: 'online_gateway',
+          paymentMethod: providerName,
+          providerName,
+          amount: totalAmount.toFixed(2),
+          status: 'CONFIRMED',
+          receivedBy: userId,
+          referenceNo: paymentId || orderId || walletTransaction.razorpayOrderId || receiptNo,
+          paidAt: now,
+          notes: `App ${isRenewal ? 'renewal' : 'purchase'} via ${providerName}`
+        }, { transaction: t });
+
+        await PaymentAllocation.create({
+          paymentId: receipt.id,
+          invoiceId: invoice.id,
+          allocatedAmount: totalAmount.toFixed(2)
+        }, { transaction: t });
+
+        await financialLedgerService.recordPaymentCollectionJournal({
+          gymId: targetGymId,
+          branchId: validBranchId,
+          paymentMode: providerName,
+          amount: totalAmount,
+          invoiceNo: invoice.invoiceNo,
+          receiptNo: receipt.receiptNo,
+          memberName,
+          createdBy: userId
+        }, t);
+      });
+    } catch (finErr) {
+      console.error('[AppPlanFinancials] Non-fatal accounting entry error:', finErr.message);
     }
   }
 
