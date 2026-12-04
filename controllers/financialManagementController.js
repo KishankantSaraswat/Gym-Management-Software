@@ -2351,6 +2351,24 @@ export const getCompleteFinancialDashboard = catchAsyncErrors(async (req, res, n
   const prevNetProfit = Number((prevEarnedRev - prevExpense).toFixed(2));
 
   // 6. Membership Breakdown (New Membership vs Renewal)
+  const prRenewalDateClause = hasRange ? 'AND pr.paid_at BETWEEN :start AND :end' : '';
+  const [receiptRenewalsRes] = await sequelize.query(`
+    SELECT COALESCE(SUM(pr.amount), 0) AS renewal_amount, COUNT(*) AS renewal_count
+    FROM payment_receipts pr
+    INNER JOIN billing_invoices bi ON pr.invoice_id = bi.id
+    WHERE pr.gym_id = :gymId
+      AND pr.status = 'CONFIRMED'
+      AND UPPER(COALESCE(bi.invoice_type, '')) = 'RENEWAL'
+      ${prRenewalDateClause}
+      ${bfPr.clause}
+  `, {
+    replacements: {
+      gymId,
+      ...bfPr.replacements,
+      ...(hasRange ? { start: range.start, end: range.end } : {})
+    }
+  });
+
   const [renewalsRes] = await sequelize.query(`
     SELECT COALESCE(SUM(amount), 0) as renewal_amount, COUNT(*) as renewal_count
     FROM membership_renewals
@@ -2359,7 +2377,9 @@ export const getCompleteFinancialDashboard = catchAsyncErrors(async (req, res, n
       ${bf.clause}
   `, { replacements: periodRepl });
 
-  const renewalTotal = parseFloat(renewalsRes[0]?.renewal_amount || 0);
+  const receiptRenewalTotal = parseFloat(receiptRenewalsRes[0]?.renewal_amount || 0);
+  const tableRenewalTotal = parseFloat(renewalsRes[0]?.renewal_amount || 0);
+  const renewalTotal = Math.min(totalCollected, Math.max(receiptRenewalTotal, tableRenewalTotal));
   const newMembershipTotal = Math.max(0, Number((totalCollected - renewalTotal).toFixed(2)));
 
   // 7. Recent Transactions Feed (Collections + Expenses + Refunds)

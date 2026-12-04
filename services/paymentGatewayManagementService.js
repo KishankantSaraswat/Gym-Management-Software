@@ -97,7 +97,7 @@ export const getAccountByIdService = async (id) => {
 };
 
 export const createAccountService = async (data, userId) => {
-  const isPlatform = Boolean(data.isPlatformAccount);
+  const isPlatform = Boolean(data.isPlatformAccount) || data.accountScope === 'platform';
   if (isPlatform) {
     await paymentRepo.clearOtherPlatformFlags();
   }
@@ -119,9 +119,12 @@ export const updateAccountService = async (id, data, userId) => {
   if (cleanData.webhookSecret && cleanData.webhookSecret === '****') {
     delete cleanData.webhookSecret;
   }
-  if (cleanData.isPlatformAccount !== undefined) {
-    cleanData.isPlatformAccount = Boolean(cleanData.isPlatformAccount);
-    if (cleanData.isPlatformAccount) {
+  if (cleanData.isPlatformAccount !== undefined || cleanData.accountScope !== undefined) {
+    const isPlatform = cleanData.isPlatformAccount !== undefined
+      ? Boolean(cleanData.isPlatformAccount)
+      : cleanData.accountScope === 'platform';
+    cleanData.isPlatformAccount = isPlatform;
+    if (isPlatform) {
       await paymentRepo.clearOtherPlatformFlags(id);
       cleanData.accountScope = 'platform';
     } else if (!cleanData.accountScope) {

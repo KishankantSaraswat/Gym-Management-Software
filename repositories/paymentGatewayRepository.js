@@ -17,7 +17,7 @@ import { GymMaster } from '../models/multi_tenant_schema.js';
 export const listProviders = async (where = {}) => {
   return await ApiProvider.findAll({
     where,
-    order: [['id', 'ASC']]
+    order: [['updatedAt', 'DESC'], ['id', 'DESC']]
   });
 };
 
@@ -62,7 +62,7 @@ export const listConfigurations = async (providerId = null) => {
   return await ApiConfiguration.findAll({
     where,
     include: [{ model: ApiProvider, as: 'provider', attributes: ['id', 'name', 'displayName'] }],
-    order: [['id', 'ASC']]
+    order: [['updatedAt', 'DESC'], ['id', 'DESC']]
   });
 };
 
@@ -104,7 +104,7 @@ export const listAccounts = async ({ providerId = null, search = null, status = 
   return await ApiAccount.findAll({
     where,
     include: [{ model: ApiProvider, as: 'accountApiProvider', attributes: ['id', 'name', 'displayName'] }],
-    order: [['id', 'ASC']]
+    order: [['updatedAt', 'DESC'], ['id', 'DESC']]
   });
 };
 
@@ -159,7 +159,7 @@ export const findPlatformBillingAccount = async () => {
         required: false
       }]
     }],
-    order: [['id', 'ASC']]
+    order: [['updatedAt', 'DESC'], ['id', 'DESC']]
   });
 };
 
