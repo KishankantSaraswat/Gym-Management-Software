@@ -340,12 +340,26 @@ class PaymentService {
         // Clean up expired plans status for user first
         await planRepository.updateUserPlanExpiryStatus(userId);
 
-        // Concurrency lock: re-fetch active membership with row lock
-        const lockedActive = await planRepository.findActiveUserPlan(userId, gym.id, t, t.LOCK.UPDATE);
+        // Concurrency lock: re-fetch active membership with row lock (check both UserPlan and MemberMembership)
+        const targetGymMasterId = gym.clientId || gym.id;
+        const lockedActive = await planRepository.findActiveUserPlan(userId, plan.gymId || gym.id, t, t.LOCK.UPDATE);
+        const { MemberMembership } = await import('../models/financial_management_schema.js');
+        const { Op } = await import('sequelize');
+        const activeMemberMembership = await MemberMembership.findOne({
+          where: {
+            memberId: userId,
+            gymId: targetGymMasterId,
+            status: 'ACTIVE',
+            endDate: { [Op.gte]: new Date() }
+          },
+          order: [['id', 'DESC']],
+          transaction: t,
+          lock: t.LOCK.UPDATE
+        });
 
         const durationDays = calculatePlanDurationDays(plan);
         let finalUserPlan;
-        let isRenewal = false;
+        let isRenewal = Boolean(lockedActive || activeMemberMembership || walletTransaction.metadata?.isRenewal);
 
         if (lockedActive) {
           // If active membership exists, must be the exact same plan
@@ -383,9 +397,12 @@ class PaymentService {
           await planRepository.updateUserPlan(lockedActive, t);
           finalUserPlan = lockedActive;
         } else {
-          // NEW MEMBERSHIP: Create a new user_plans record
+          // NEW MEMBERSHIP (or renewal when only MemberMembership existed): Create user_plans record
+          const baseDate = activeMemberMembership?.endDate && new Date(activeMemberMembership.endDate) > new Date()
+            ? new Date(activeMemberMembership.endDate)
+            : new Date();
           const purchaseDate = new Date();
-          const maxExpiryDate = new Date(purchaseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+          const maxExpiryDate = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
 
           finalUserPlan = await planRepository.createUserPlan({
             userId,
@@ -403,6 +420,20 @@ class PaymentService {
               transactionId: walletTransaction.id
             }
           }, t);
+        }
+
+        // Keep MemberMembership in sync so renewals & portal views stay accurate
+        if (activeMemberMembership) {
+          const mmBase = new Date(activeMemberMembership.endDate) > new Date()
+            ? new Date(activeMemberMembership.endDate)
+            : new Date();
+          const mmNewEnd = new Date(mmBase.getTime() + durationDays * 24 * 60 * 60 * 1000);
+          await activeMemberMembership.update({
+            endDate: mmNewEnd,
+            amount: (Number(activeMemberMembership.amount || 0) + Number(walletTransaction.amount || 0)).toFixed(2),
+            amountPaid: (Number(activeMemberMembership.amountPaid || 0) + Number(walletTransaction.amount || 0)).toFixed(2),
+            legacyUserPlanId: finalUserPlan.id
+          }, { transaction: t });
         }
 
         // Update wallet transaction to Completed
