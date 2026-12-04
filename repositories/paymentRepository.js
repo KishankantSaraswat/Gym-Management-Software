@@ -5,8 +5,12 @@ class PaymentRepository {
     return await WalletTransaction.create(data, { transaction: t });
   }
 
-  async findWalletTransaction(where, t) {
-    return await WalletTransaction.findOne({ where, transaction: t });
+  async findWalletTransaction(where, t, lockRow = true) {
+    return await WalletTransaction.findOne({
+      where,
+      transaction: t,
+      ...(t && lockRow ? { lock: t.LOCK.UPDATE } : {})
+    });
   }
 
   async updateWalletTransactionById(id, data, t = null) {

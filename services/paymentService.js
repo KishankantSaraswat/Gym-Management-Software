@@ -611,6 +611,17 @@ class PaymentService {
               walletTransaction.metadata?.provider ||
               'ONLINE_GATEWAY'
             ).toUpperCase();
+        const refNo = paymentId || orderId || walletTransaction.razorpayOrderId || receiptNo;
+
+        const existingReceipt = await PaymentReceipt.findOne({
+          where: { gymId: targetGymId, referenceNo: refNo },
+          attributes: ['id'],
+          transaction: t
+        });
+        if (existingReceipt) {
+          console.log(`[AppPlanFinancials] Skipping duplicate receipt for reference ${refNo}`);
+          return;
+        }
 
         const invoice = await BillingInvoice.create({
           gymId: targetGymId,
@@ -666,7 +677,7 @@ class PaymentService {
           amount: totalAmount.toFixed(2),
           status: 'CONFIRMED',
           receivedBy: receivedBy || userId,
-          referenceNo: paymentId || orderId || walletTransaction.razorpayOrderId || receiptNo,
+          referenceNo: refNo,
           paidAt: now,
           notes: `App ${isRenewal ? 'renewal' : 'purchase'} via ${providerName}`
         }, { transaction: t });
