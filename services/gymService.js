@@ -117,23 +117,38 @@ export const registerGymService = async (userData, gymData) => {
   });
 };
 
+async function resolveFallbackOwnerId(company, transaction) {
+  let fallbackOwnerId = company?.client_id || null;
+  if (fallbackOwnerId) {
+    const ownerExists = await User.findByPk(fallbackOwnerId, { attributes: ['id'], transaction });
+    if (!ownerExists) fallbackOwnerId = null;
+  }
+  if (!fallbackOwnerId) {
+    const anyUser = await User.findOne({ attributes: ['id'], order: [['id', 'ASC']], transaction });
+    fallbackOwnerId = anyUser?.id || null;
+  }
+  return fallbackOwnerId;
+}
+
 /**
- * Resolve and authorize the target Gym record for media updates across both
+ * Resolve and authorize the target Gym record for media/profile updates across
  * legacy single-gym owners and multi-tenant ClientCompanyUser/GymBranchMaster accounts.
  */
-async function resolveAuthorizedGymForMedia(userId, context = {}, transaction) {
+async function resolveAuthorizedGym(userId, context = {}, transaction) {
   const { gymId, user, branchContext, isClientCompanyUser } = context;
+  const isCompanyUser = Boolean(isClientCompanyUser || user?.companyId);
   const parsedGymId = gymId ? Number(gymId) : null;
 
   if (parsedGymId && !Number.isNaN(parsedGymId)) {
     let gym = await gymRepo.findGymById(parsedGymId, { transaction });
     if (gym) {
-      const isLegacyOwner = Number(gym.ownerId) === Number(userId);
+      const isLegacyOwner = !isClientCompanyUser && Number(gym.ownerId) === Number(userId);
       const isCompanyMember = Boolean(
-        isClientCompanyUser &&
-        user &&
+        isCompanyUser &&
+        user?.companyId &&
         (
           Number(gym.clientId) === Number(user.companyId) ||
+          (gym.clientId == null && Number(gym.id) === Number(user.companyId)) ||
           branchContext?.availableBranches?.some(b => Number(b.id) === parsedGymId)
         )
       );
@@ -142,8 +157,9 @@ async function resolveAuthorizedGymForMedia(userId, context = {}, transaction) {
       }
     }
 
-    if (isClientCompanyUser && user) {
+    if (isCompanyUser && user?.companyId) {
       const { GymBranchMaster } = await import('../models/index.js');
+      const company = await ClientCompanyMaster.findByPk(user.companyId, { transaction });
       const branch = await GymBranchMaster.findByPk(parsedGymId, { transaction });
       const belongsToCompany = branch && (
         Number(branch.companyId) === Number(user.companyId) ||
@@ -152,17 +168,7 @@ async function resolveAuthorizedGymForMedia(userId, context = {}, transaction) {
       );
 
       if (belongsToCompany) {
-        const company = await ClientCompanyMaster.findByPk(user.companyId, { transaction });
-        let fallbackOwnerId = company?.client_id || null;
-        if (fallbackOwnerId) {
-          const ownerExists = await User.findByPk(fallbackOwnerId, { attributes: ['id'], transaction });
-          if (!ownerExists) fallbackOwnerId = null;
-        }
-        if (!fallbackOwnerId) {
-          const anyUser = await User.findOne({ attributes: ['id'], order: [['id', 'ASC']], transaction });
-          fallbackOwnerId = anyUser?.id;
-        }
-
+        const fallbackOwnerId = await resolveFallbackOwnerId(company, transaction);
         if (fallbackOwnerId) {
           [gym] = await Gym.findOrCreate({
             where: { id: branch.id },
@@ -178,7 +184,34 @@ async function resolveAuthorizedGymForMedia(userId, context = {}, transaction) {
               openTime: branch.openTime || '06:00',
               closeTime: branch.closeTime || '22:00',
               contactEmail: branch.contactEmail || company?.email || user.email || 'info@gymshood.com',
-              phone: branch.phone || company?.phone || '0000000000',
+              phone: branch.phone || company?.mobile_no || '0000000000',
+              ownerId: fallbackOwnerId
+            },
+            transaction
+          });
+          return gym;
+        }
+      }
+
+      // getGymsByOwnerService returns id = company.id for ClientCompanyUser accounts
+      if (company && Number(parsedGymId) === Number(user.companyId)) {
+        const fallbackOwnerId = await resolveFallbackOwnerId(company, transaction);
+        if (fallbackOwnerId) {
+          [gym] = await Gym.findOrCreate({
+            where: { id: company.id },
+            defaults: {
+              id: company.id,
+              clientId: company.id,
+              name: company.name || 'Gym Partner',
+              address: company.address || 'N/A',
+              latitude: 0,
+              longitude: 0,
+              pincode: null,
+              capacity: 50,
+              openTime: '06:00',
+              closeTime: '22:00',
+              contactEmail: company.email || user.email || 'info@gymshood.com',
+              phone: company.mobile_no || '0000000000',
               ownerId: fallbackOwnerId
             },
             transaction
@@ -213,7 +246,7 @@ export const addUpdateGymMediaService = async (userId, mediaData, context = {}) 
       ? mediaUrls.filter(url => typeof url === 'string' && url.trim() !== "")
       : [];
 
-    const gym = await resolveAuthorizedGymForMedia(userId, context, t);
+    const gym = await resolveAuthorizedGym(userId, context, t);
     if (!gym) {
       throw new ErrorHandler("Gym not found or unauthorized", 404);
     }
@@ -264,7 +297,7 @@ export const getGymDetailsService = async (gymId) => {
   return gym;
 };
 
-export const updateGymService = async (gymId, userId, updateData) => {
+export const updateGymService = async (gymId, userId, updateData, context = {}) => {
   const updates = Object.keys(updateData);
   const allowedUpdates = ['name', 'capacity', 'openTime', 'closeTime',
     'contactEmail', 'phone', 'alternatePhone', 'about', 'shifts', 'gymSlogan', 'equipmentList',
@@ -276,7 +309,10 @@ export const updateGymService = async (gymId, userId, updateData) => {
     throw new ErrorHandler("Invalid updates!", 400);
   }
 
-  const gym = await gymRepo.findGymByIdAndOwner(gymId, userId);
+  const isCompanyUser = Boolean(context.isClientCompanyUser || context.user?.companyId);
+  const gym = isCompanyUser
+    ? await resolveAuthorizedGym(userId, { gymId, ...context })
+    : await gymRepo.findGymByIdAndOwner(gymId, userId);
 
   if (!gym) {
     console.log("❌ Gym not found or not authorized for ID:", gymId, "User:", userId);

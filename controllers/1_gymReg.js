@@ -40,7 +40,11 @@ export const getGymDetails = catchAsyncErrors(async (req, res, next) => {
 });
 
 export const updateGym = catchAsyncErrors(async (req, res, next) => {
-  const gym = await gymService.updateGymService(req.params.id, req.user.id, req.body);
+  const gym = await gymService.updateGymService(req.params.id, req.user.id, req.body, {
+    user: req.user,
+    branchContext: req.branchContext,
+    isClientCompanyUser: req.isClientCompanyUser
+  });
 
   res.status(200).json({
     success: true,
