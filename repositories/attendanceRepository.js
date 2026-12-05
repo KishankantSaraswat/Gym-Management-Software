@@ -35,22 +35,64 @@ export const getAttendanceHistoryRepository = async ({
   }
 
   if (status && status !== 'all') {
-    where.attendanceStatus = { [Op.iLike]: status };
+    const normalizedStatus = String(status).trim().toLowerCase();
+    if (normalizedStatus === 'checked in') {
+      where.attendanceStatus = { [Op.iLike]: 'present' };
+      where.checkOutAt = { [Op.is]: null };
+    } else if (normalizedStatus === 'checked out') {
+      where.checkOutAt = { [Op.not]: null };
+    } else {
+      where.attendanceStatus = { [Op.iLike]: normalizedStatus };
+    }
   }
 
   if (method && method !== 'all') {
-    where.attendanceMethod = { [Op.iLike]: method };
+    const normalizedMethod = String(method).trim().toLowerCase();
+    const methodMap = {
+      'app (qr)': ['qr', 'app (qr)'],
+      'qr': ['qr', 'app (qr)'],
+      'manual': ['manual'],
+      'biometric': ['device', 'biometric'],
+      'device': ['device', 'biometric'],
+      'face id': ['face', 'face id'],
+      'face': ['face', 'face id']
+    };
+    const matchedMethods = methodMap[normalizedMethod] || [normalizedMethod];
+    where.attendanceMethod = {
+      [Op.or]: matchedMethods.map((m) => ({ [Op.iLike]: m }))
+    };
+  }
+
+  if (planId && planId !== 'all' && !Number.isNaN(Number(planId))) {
+    const planUsers = await UserPlan.findAll({
+      where: {
+        gymId: clientId,
+        planId: Number(planId),
+        isExpired: false
+      },
+      attributes: ['userId'],
+      raw: true
+    });
+    const planUserIds = [...new Set(planUsers.map((p) => p.userId).filter(Boolean))];
+    where.userId = { [Op.in]: planUserIds.length ? planUserIds : [-1] };
   }
 
   // User search condition
+  const trimmedSearch = search ? String(search).trim() : '';
+  const hasSearch = trimmedSearch.length > 0;
   const userWhere = {};
-  if (search && search.trim()) {
-    const term = `%${search.trim()}%`;
-    userWhere[Op.or] = [
+  if (hasSearch) {
+    const term = `%${trimmedSearch}%`;
+    const numericIdMatch = trimmedSearch.replace(/^m0*/i, '');
+    const orConditions = [
       { name: { [Op.iLike]: term } },
       { phone: { [Op.iLike]: term } },
       sequelize.where(sequelize.cast(sequelize.col('user.id'), 'text'), { [Op.iLike]: term })
     ];
+    if (/^\d+$/.test(numericIdMatch)) {
+      orConditions.push({ id: Number(numericIdMatch) });
+    }
+    userWhere[Op.or] = orConditions;
   }
 
   // Count and fetch records
@@ -60,7 +102,8 @@ export const getAttendanceHistoryRepository = async ({
       {
         model: User,
         as: 'user',
-        where: Object.keys(userWhere).length > 0 ? userWhere : undefined,
+        where: hasSearch ? userWhere : undefined,
+        required: hasSearch,
         attributes: ['id', 'name', 'phone', 'profile_picture']
       },
       {
