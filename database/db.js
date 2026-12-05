@@ -95,6 +95,13 @@ export const connectDB = async () => {
       }
 
       // Sync Attendance Settings and History tables
+      try {
+        await sequelize.query(
+          'ALTER TABLE attendance_settings ADD COLUMN IF NOT EXISTS show_member_profile_on_checkin BOOLEAN NOT NULL DEFAULT false;'
+        );
+      } catch (colErr) {
+        console.warn('AttendanceSettings column migration warning:', colErr.message);
+      }
       const { AttendanceSettings, AttendanceSettingsHistory } = await import('../models/schema.js');
       await AttendanceSettings.sync({ alter: true });
       await AttendanceSettingsHistory.sync({ alter: true });
