@@ -1,6 +1,7 @@
 import * as attendanceRepo from '../repositories/attendanceRepository.js';
 import { generateAttendanceQrToken } from '../utils/qrTokenHelper.js';
-import { Gym, GymUser, GymBranchMaster, User } from '../models/index.js';
+import { Op } from 'sequelize';
+import { Gym, GymUser, GymBranchMaster, User, MemberAttendance, UserPlan, Plan } from '../models/index.js';
 import ErrorHandler from '../middlewares/errorMiddlewares.js';
 import crypto from 'crypto';
 
@@ -455,6 +456,7 @@ export const getGymAttendanceSettingsService = async (gymId, branchId = null) =>
       autoCheckOut: settings.autoCheckOut,
       autoCheckOutHours: settings.autoCheckOutHours,
       showSuccessMessage: settings.showSuccessMessage,
+      showMemberProfileOnCheckin: Boolean(settings.showMemberProfileOnCheckin),
       defaultAttendanceMethod: settings.defaultAttendanceMethod,
       defaultAttendanceStatus: settings.defaultAttendanceStatus,
       requireActiveMembership: settings.requireActiveMembership,
@@ -497,4 +499,112 @@ export const regenerateGymQrCodeService = async (gymId, userId, branchId = null)
   const newSecret = crypto.randomBytes(16).toString('hex');
   await attendanceRepo.updateAttendanceSettingsRepository(gymId, { qrSecretKey: newSecret }, userId, branchId);
   return await getGymAttendanceSettingsService(gymId, branchId);
+};
+
+/**
+ * 11. GET RECENT CHECK-INS FOR LIVE DASHBOARD POPUP QUEUE
+ */
+export const getRecentCheckInsService = async (gymId, sinceIso = null, branchId = null) => {
+  const settings = await attendanceRepo.getOrInitAttendanceSettingsRepository(gymId, branchId);
+  const serverTime = new Date().toISOString();
+
+  if (!settings?.showMemberProfileOnCheckin) {
+    return {
+      enabled: false,
+      serverTime,
+      checkIns: []
+    };
+  }
+
+  const parsedSince = sinceIso ? new Date(sinceIso) : null;
+  const sinceDate = parsedSince && !isNaN(parsedSince.getTime())
+    ? parsedSince
+    : new Date(Date.now() - 15000);
+
+  const where = {
+    clientId: Number(gymId),
+    checkInAt: { [Op.gt]: sinceDate }
+  };
+  if (branchId) {
+    where.branchId = Number(branchId);
+  }
+
+  const records = await MemberAttendance.findAll({
+    where,
+    include: [
+      {
+        model: User,
+        as: 'user',
+        attributes: ['id', 'name', 'email', 'phone', 'profile_picture', 'address']
+      },
+      {
+        model: GymBranchMaster,
+        as: 'branch',
+        attributes: ['id', 'branchName', 'branchCode']
+      }
+    ],
+    order: [['checkInAt', 'ASC']],
+    limit: 20
+  });
+
+  if (!records.length) {
+    return {
+      enabled: true,
+      serverTime,
+      checkIns: []
+    };
+  }
+
+  const userIds = [...new Set(records.map(r => r.userId).filter(Boolean))];
+  const plans = await UserPlan.findAll({
+    where: {
+      userId: { [Op.in]: userIds },
+      gymId: Number(gymId),
+      isExpired: false
+    },
+    include: [{ model: Plan, as: 'plan', attributes: ['id', 'name'] }],
+    order: [['createdAt', 'DESC']]
+  });
+
+  const planByUser = new Map();
+  plans.forEach((p) => {
+    if (!planByUser.has(p.userId)) {
+      planByUser.set(p.userId, p);
+    }
+  });
+
+  const checkIns = records.map((rec) => {
+    const member = rec.user;
+    const pic = member?.profile_picture;
+    const profileImage = typeof pic === 'string' ? pic : (pic?.url || pic?.secure_url || null);
+    const activePlan = planByUser.get(rec.userId);
+    const remainingDays = activePlan
+      ? Math.max(0, Number(activePlan.totalDays || 0) - Number(activePlan.usedDays || 0))
+      : null;
+
+    return {
+      attendanceId: rec.id,
+      userId: rec.userId,
+      name: member?.name || 'Member',
+      email: member?.email || '',
+      phone: member?.phone || '',
+      address: member?.address || '',
+      profileImage,
+      planName: activePlan?.plan?.name || null,
+      remainingDays,
+      maxExpiryDate: activePlan?.maxExpiryDate || null,
+      branchId: rec.branchId || null,
+      branchName: rec.branch?.branchName || null,
+      checkInAt: rec.checkInAt,
+      checkInTimeFormatted: formatTime(rec.checkInAt),
+      status: rec.attendanceStatus || 'present',
+      method: formatMethod(rec.attendanceMethod)
+    };
+  });
+
+  return {
+    enabled: true,
+    serverTime,
+    checkIns
+  };
 };

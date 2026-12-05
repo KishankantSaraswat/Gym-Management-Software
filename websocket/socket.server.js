@@ -1,6 +1,6 @@
 import { Server } from 'socket.io';
 import jwt from 'jsonwebtoken';
-import { User } from '../models/index.js';
+import { User, ClientCompanyUser } from '../models/index.js';
 
 let ioInstance = null;
 
@@ -28,17 +28,36 @@ export const initSocketServer = (httpServer) => {
       }
 
       const decoded = jwt.verify(token, process.env.JWT_SECRET_KEY);
-      const user = await User.findByPk(decoded.id);
-      if (!user) {
+      const userId = decoded.sub || decoded.id;
+      let socketUser = null;
+
+      if (decoded.userType === 'ClientCompanyUser') {
+        const clientUser = await ClientCompanyUser.findByPk(userId);
+        if (clientUser && clientUser.status) {
+          socketUser = {
+            id: clientUser.id,
+            name: clientUser.name,
+            role: clientUser.isCompanyOwner ? 'GymOwner' : 'ClientStaff',
+            companyId: clientUser.companyId || decoded.companyId || decoded.company_id
+          };
+        }
+      } else {
+        const user = await User.findByPk(userId);
+        if (user) {
+          socketUser = {
+            id: user.id,
+            name: user.name,
+            role: user.role,
+            companyId: decoded.companyId || decoded.company_id || user.companyId || 2
+          };
+        }
+      }
+
+      if (!socketUser) {
         return next(new Error('Authentication error: User not found'));
       }
 
-      socket.user = {
-        id: user.id,
-        name: user.name,
-        role: user.role,
-        companyId: decoded.companyId || decoded.company_id || user.companyId || 2
-      };
+      socket.user = socketUser;
 
       next();
     } catch (err) {
@@ -118,5 +137,13 @@ export const emitNotificationReadAll = (memberId) => {
   const room = `member_${memberId}`;
   ioInstance.to(room).emit('notification:read_all', { success: true });
   ioInstance.to(room).emit('notification:count', { unread_count: 0 });
+};
+
+/**
+ * Emit real-time member check-in event to all connected partner dashboard clients of a company/gym
+ */
+export const emitMemberCheckIn = (companyId, payload) => {
+  if (!ioInstance || !companyId) return;
+  ioInstance.to(`company_${companyId}`).emit('attendance:checkin', payload);
 };
 

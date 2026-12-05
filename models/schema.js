@@ -306,6 +306,7 @@ const AttendanceSettings = sequelize.define('AttendanceSettings', {
   autoCheckOut: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'auto_check_out' },
   autoCheckOutHours: { type: DataTypes.FLOAT, allowNull: false, defaultValue: 2, field: 'auto_check_out_hours' },
   showSuccessMessage: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true, field: 'show_success_message' },
+  showMemberProfileOnCheckin: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false, field: 'show_member_profile_on_checkin' },
   defaultAttendanceMethod: { type: DataTypes.STRING(50), allowNull: false, defaultValue: 'Manual', field: 'default_attendance_method' },
   defaultAttendanceStatus: { type: DataTypes.STRING(50), allowNull: false, defaultValue: 'present', field: 'default_attendance_status' },
   requireActiveMembership: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true, field: 'require_active_membership' },

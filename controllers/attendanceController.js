@@ -310,3 +310,30 @@ export const regenerateGymQrCode = catchAsyncErrors(async (req, res, next) => {
     data
   });
 });
+
+/**
+ * 12. GET RECENT CHECK-INS FOR LIVE DASHBOARD POPUP QUEUE
+ * GET /api/v1/attendance/recent-checkins
+ */
+export const getRecentCheckIns = catchAsyncErrors(async (req, res, next) => {
+  const gymId = resolveGymId(req);
+  await authorizationService.assertTenantOwnership(req, gymId);
+  const branchWhere = await branchContextService.buildBranchWhere(req, {
+    column: 'branchId',
+    explicitBranchId: req.query?.branchId
+  });
+  const branchId = branchWhere.branchId && typeof branchWhere.branchId === 'number'
+    ? branchWhere.branchId
+    : null;
+
+  const data = await attendanceService.getRecentCheckInsService(
+    gymId,
+    req.query?.since || null,
+    branchId
+  );
+
+  res.status(200).json({
+    success: true,
+    data
+  });
+});

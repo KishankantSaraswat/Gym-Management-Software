@@ -10,7 +10,8 @@ import {
   getMyAttendanceData,
   getGymAttendanceSettings,
   updateGymAttendanceSettings,
-  regenerateGymQrCode
+  regenerateGymQrCode,
+  getRecentCheckIns
 } from '../controllers/attendanceController.js';
 import { isAuthenticated, isGymOwner, isSubscriptionActive } from '../middlewares/authMiddleware.js';
 
@@ -29,6 +30,7 @@ const router = express.Router();
 
 router.get('/my-attendance', isAuthenticated, getMyAttendanceData);
 router.get('/settings', isAuthenticated, isGymOwner, isSubscriptionActive, getGymAttendanceSettings);
+router.get('/recent-checkins', isAuthenticated, isGymOwner, isSubscriptionActive, getRecentCheckIns);
 router.put('/settings', isAuthenticated, isGymOwner, isSubscriptionActive, updateGymAttendanceSettings);
 router.post('/settings/regenerate-qr', isAuthenticated, isGymOwner, isSubscriptionActive, regenerateGymQrCode);
 router.get('/history', isAuthenticated, isGymOwner, isSubscriptionActive, getAttendanceHistory);

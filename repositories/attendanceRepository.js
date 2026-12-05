@@ -474,6 +474,7 @@ export const updateAttendanceSettingsRepository = async (gymId, updateData, chan
     'autoCheckOut',
     'autoCheckOutHours',
     'showSuccessMessage',
+    'showMemberProfileOnCheckin',
     'defaultAttendanceMethod',
     'defaultAttendanceStatus',
     'requireActiveMembership',

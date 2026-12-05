@@ -18,6 +18,7 @@ import {
 import { verifyAttendanceQrToken, peekAttendanceQrTokenMeta } from '../utils/qrTokenHelper.js';
 import ErrorHandler from '../middlewares/errorMiddlewares.js';
 import memberPlanLifecycleService from './memberPlanLifecycleService.js';
+import { emitMemberCheckIn } from '../websocket/socket.server.js';
 
 export const updateGymLog = async (userId, didWorkoutToday, gymId, userPlanId, currentDate = new Date()) => {
   // Maintained for backward compatibility: log daily attendance
@@ -213,6 +214,32 @@ export const processQrCheckIn = async (userId, userPlanId, options = {}) => {
     });
   }
 
+  if (settings?.showMemberProfileOnCheckin) {
+    try {
+      const checkedInUser = await findUserById(userId);
+      const pic = checkedInUser?.profile_picture;
+      const profileImage = typeof pic === 'string' ? pic : (pic?.url || pic?.secure_url || null);
+      emitMemberCheckIn(resolvedGymId, {
+        attendanceId: attendanceRecord.id,
+        userId,
+        name: checkedInUser?.name || 'Member',
+        email: checkedInUser?.email || '',
+        phone: checkedInUser?.phone || '',
+        profileImage,
+        planName: userPlan?.plan?.name || userPlan?.planName || null,
+        remainingDays: userPlan ? Math.max(0, userPlan.totalDays - userPlan.usedDays) : 0,
+        maxExpiryDate: userPlan?.maxExpiryDate || null,
+        branchId: effectiveBranchId,
+        branchName: activeBranchInfo?.branchName || null,
+        checkInAt: checkInTime.toISOString(),
+        status: attendanceStatus,
+        method: 'qr'
+      });
+    } catch (_) {
+      // Non-fatal: do not block check-in response
+    }
+  }
+
   return {
     checkOutTime,
     remainingDays: userPlan ? Math.max(0, userPlan.totalDays - userPlan.usedDays) : 0,
@@ -348,6 +375,32 @@ export const fetchGymRegisterByDate = async (gymId, dateParam) => {
     remarks: att.remarks
   }));
 
+  if (settings?.showMemberProfileOnCheckin) {
+    try {
+      const checkedInUser = await findUserById(userId);
+      const pic = checkedInUser?.profile_picture;
+      const profileImage = typeof pic === 'string' ? pic : (pic?.url || pic?.secure_url || null);
+      emitMemberCheckIn(resolvedGymId, {
+        attendanceId: attendanceRecord.id,
+        userId,
+        name: checkedInUser?.name || 'Member',
+        email: checkedInUser?.email || '',
+        phone: checkedInUser?.phone || '',
+        profileImage,
+        planName: userPlan?.plan?.name || userPlan?.planName || null,
+        remainingDays: userPlan ? Math.max(0, userPlan.totalDays - userPlan.usedDays) : 0,
+        maxExpiryDate: userPlan?.maxExpiryDate || null,
+        branchId: effectiveBranchId,
+        branchName: activeBranchInfo?.branchName || null,
+        checkInAt: checkInTime.toISOString(),
+        status: attendanceStatus,
+        method: 'qr'
+      });
+    } catch (_) {
+      // Non-fatal: do not block check-in response
+    }
+  }
+
   return { register, date: targetDate };
 };
 
@@ -361,6 +414,32 @@ export const fetchActiveUsers = async (gymId) => {
     checkInTime: att.checkInAt,
     checkOutTimeReal: att.checkOutAt
   }));
+
+  if (settings?.showMemberProfileOnCheckin) {
+    try {
+      const checkedInUser = await findUserById(userId);
+      const pic = checkedInUser?.profile_picture;
+      const profileImage = typeof pic === 'string' ? pic : (pic?.url || pic?.secure_url || null);
+      emitMemberCheckIn(resolvedGymId, {
+        attendanceId: attendanceRecord.id,
+        userId,
+        name: checkedInUser?.name || 'Member',
+        email: checkedInUser?.email || '',
+        phone: checkedInUser?.phone || '',
+        profileImage,
+        planName: userPlan?.plan?.name || userPlan?.planName || null,
+        remainingDays: userPlan ? Math.max(0, userPlan.totalDays - userPlan.usedDays) : 0,
+        maxExpiryDate: userPlan?.maxExpiryDate || null,
+        branchId: effectiveBranchId,
+        branchName: activeBranchInfo?.branchName || null,
+        checkInAt: checkInTime.toISOString(),
+        status: attendanceStatus,
+        method: 'qr'
+      });
+    } catch (_) {
+      // Non-fatal: do not block check-in response
+    }
+  }
 
   return { activeUsers, expiredUsers: [] };
 };
@@ -376,6 +455,32 @@ export const processCleanExpiredUsers = async (gymId) => {
     att.checkOutAt = now;
     await att.save();
     cleanedUsers.push(att.userId);
+  }
+
+  if (settings?.showMemberProfileOnCheckin) {
+    try {
+      const checkedInUser = await findUserById(userId);
+      const pic = checkedInUser?.profile_picture;
+      const profileImage = typeof pic === 'string' ? pic : (pic?.url || pic?.secure_url || null);
+      emitMemberCheckIn(resolvedGymId, {
+        attendanceId: attendanceRecord.id,
+        userId,
+        name: checkedInUser?.name || 'Member',
+        email: checkedInUser?.email || '',
+        phone: checkedInUser?.phone || '',
+        profileImage,
+        planName: userPlan?.plan?.name || userPlan?.planName || null,
+        remainingDays: userPlan ? Math.max(0, userPlan.totalDays - userPlan.usedDays) : 0,
+        maxExpiryDate: userPlan?.maxExpiryDate || null,
+        branchId: effectiveBranchId,
+        branchName: activeBranchInfo?.branchName || null,
+        checkInAt: checkInTime.toISOString(),
+        status: attendanceStatus,
+        method: 'qr'
+      });
+    } catch (_) {
+      // Non-fatal: do not block check-in response
+    }
   }
 
   return {
@@ -423,7 +528,33 @@ export const fetchActiveCapacity = async (gymId) => {
   }
 
   if (!activeShift) {
-    return {
+    if (settings?.showMemberProfileOnCheckin) {
+    try {
+      const checkedInUser = await findUserById(userId);
+      const pic = checkedInUser?.profile_picture;
+      const profileImage = typeof pic === 'string' ? pic : (pic?.url || pic?.secure_url || null);
+      emitMemberCheckIn(resolvedGymId, {
+        attendanceId: attendanceRecord.id,
+        userId,
+        name: checkedInUser?.name || 'Member',
+        email: checkedInUser?.email || '',
+        phone: checkedInUser?.phone || '',
+        profileImage,
+        planName: userPlan?.plan?.name || userPlan?.planName || null,
+        remainingDays: userPlan ? Math.max(0, userPlan.totalDays - userPlan.usedDays) : 0,
+        maxExpiryDate: userPlan?.maxExpiryDate || null,
+        branchId: effectiveBranchId,
+        branchName: activeBranchInfo?.branchName || null,
+        checkInAt: checkInTime.toISOString(),
+        status: attendanceStatus,
+        method: 'qr'
+      });
+    } catch (_) {
+      // Non-fatal: do not block check-in response
+    }
+  }
+
+  return {
       isOpen: false,
       activeCount: 0,
       capacity: 0,
@@ -432,6 +563,32 @@ export const fetchActiveCapacity = async (gymId) => {
   }
 
   const activeAttendees = await findActiveAttendees(gymId, today);
+
+  if (settings?.showMemberProfileOnCheckin) {
+    try {
+      const checkedInUser = await findUserById(userId);
+      const pic = checkedInUser?.profile_picture;
+      const profileImage = typeof pic === 'string' ? pic : (pic?.url || pic?.secure_url || null);
+      emitMemberCheckIn(resolvedGymId, {
+        attendanceId: attendanceRecord.id,
+        userId,
+        name: checkedInUser?.name || 'Member',
+        email: checkedInUser?.email || '',
+        phone: checkedInUser?.phone || '',
+        profileImage,
+        planName: userPlan?.plan?.name || userPlan?.planName || null,
+        remainingDays: userPlan ? Math.max(0, userPlan.totalDays - userPlan.usedDays) : 0,
+        maxExpiryDate: userPlan?.maxExpiryDate || null,
+        branchId: effectiveBranchId,
+        branchName: activeBranchInfo?.branchName || null,
+        checkInAt: checkInTime.toISOString(),
+        status: attendanceStatus,
+        method: 'qr'
+      });
+    } catch (_) {
+      // Non-fatal: do not block check-in response
+    }
+  }
 
   return {
     isOpen: true,
