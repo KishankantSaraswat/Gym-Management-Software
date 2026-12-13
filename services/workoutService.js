@@ -2,12 +2,60 @@ import { v4 as uuidv4 } from 'uuid';
 import { sequelize } from '../database/db.js';
 import ErrorHandler from '../middlewares/errorMiddlewares.js';
 import * as workoutRepo from '../repositories/workoutRepository.js';
+import { User, Gym, ClientCompanyMaster } from '../models/index.js';
 import {
   resolveGymTimezone,
   getCalendarDayDetails,
   getCalendarWeekRange,
   getLocalCalendarDate
 } from '../utils/dateUtils.js';
+
+const resolveValidUserActorId = async (userId, transaction = null) => {
+  if (!userId) return null;
+  const user = await User.findByPk(userId, { attributes: ['id'], transaction });
+  return user ? user.id : null;
+};
+
+const ensureGymRecordExists = async (gymId, transaction = null) => {
+  if (!gymId) return null;
+  const existing = await Gym.findByPk(gymId, { attributes: ['id'], transaction });
+  if (existing) return existing.id;
+
+  const company = await ClientCompanyMaster.findByPk(gymId, { transaction });
+  if (!company) return null;
+
+  let ownerId = company.client_id || null;
+  if (ownerId) {
+    const ownerExists = await User.findByPk(ownerId, { attributes: ['id'], transaction });
+    if (!ownerExists) ownerId = null;
+  }
+  if (!ownerId) {
+    const anyUser = await User.findOne({ attributes: ['id'], order: [['id', 'ASC']], transaction });
+    ownerId = anyUser?.id || null;
+  }
+  if (!ownerId) return null;
+
+  const [createdGym] = await Gym.findOrCreate({
+    where: { id: company.id },
+    defaults: {
+      id: company.id,
+      clientId: company.id,
+      name: company.name || 'Gym Partner',
+      address: company.address || 'N/A',
+      latitude: 0,
+      longitude: 0,
+      pincode: null,
+      capacity: 50,
+      openTime: '06:00',
+      closeTime: '22:00',
+      contactEmail: company.email || 'info@gymshood.com',
+      phone: company.mobile_no || '0000000000',
+      ownerId
+    },
+    transaction
+  });
+  return createdGym.id;
+};
 
 // ============================================================================
 // 1. EXERCISE LIBRARY MANAGEMENT SERVICE
@@ -23,12 +71,17 @@ export const createExerciseService = async (exerciseData, gymId, userId, isGloba
     }
   }
 
+  if (!isGlobal) {
+    await ensureGymRecordExists(gymId);
+  }
+  const actorUserId = await resolveValidUserActorId(userId);
+
   return await workoutRepo.createExercise({
     ...exerciseData,
     gymId: isGlobal ? null : gymId,
     isGlobal,
-    createdBy: userId,
-    updatedBy: userId
+    createdBy: actorUserId,
+    updatedBy: actorUserId
   });
 };
 
@@ -140,7 +193,8 @@ export const toggleExerciseStatusService = async (id, gymId, userId, isActive) =
     }
   }
 
-  return await workoutRepo.updateExercise(id, { isActive, updatedBy: userId });
+  const actorUserId = await resolveValidUserActorId(userId);
+  return await workoutRepo.updateExercise(id, { isActive, updatedBy: actorUserId });
 };
 
 // ============================================================================
@@ -159,6 +213,9 @@ export const createWorkoutTemplateService = async (workoutData, gymId, userId) =
 
   const t = await sequelize.transaction();
   try {
+    await ensureGymRecordExists(gymId, t);
+    const actorUserId = await resolveValidUserActorId(userId, t);
+
     const workout = await workoutRepo.createWorkout(
       {
         gymId,
@@ -170,8 +227,8 @@ export const createWorkoutTemplateService = async (workoutData, gymId, userId) =
         durationDays: Number(durationDays) || 7,
         estimatedMinutes: estimatedMinutes ? Number(estimatedMinutes) : null,
         isActive: true,
-        createdBy: userId,
-        updatedBy: userId
+        createdBy: actorUserId,
+        updatedBy: actorUserId
       },
       t
     );
@@ -248,6 +305,7 @@ export const updateWorkoutTemplateService = async (id, data, gymId, userId) => {
 
   const t = await sequelize.transaction();
   try {
+    const actorUserId = await resolveValidUserActorId(userId, t);
     await workoutRepo.updateWorkout(
       id,
       {
@@ -259,7 +317,7 @@ export const updateWorkoutTemplateService = async (id, data, gymId, userId) => {
         durationDays: durationDays !== undefined ? Number(durationDays) : workout.durationDays,
         estimatedMinutes: estimatedMinutes !== undefined ? Number(estimatedMinutes) : workout.estimatedMinutes,
         isActive: isActive !== undefined ? Boolean(isActive) : workout.isActive,
-        updatedBy: userId
+        updatedBy: actorUserId
       },
       t
     );
