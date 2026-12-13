@@ -107,9 +107,10 @@ export const updateExerciseService = async (id, exerciseData, gymId, userId) => 
     }
   }
 
+  const actorUserId = await resolveValidUserActorId(userId);
   return await workoutRepo.updateExercise(id, {
     ...exerciseData,
-    updatedBy: userId
+    updatedBy: actorUserId
   });
 };
 
@@ -651,11 +652,14 @@ export const assignWorkoutToMemberService = async ({ gymId, memberId, workoutId,
     throw new ErrorHandler('End date cannot be earlier than start date.', 400);
   }
 
+  await ensureGymRecordExists(gymId);
+  const actorUserId = await resolveValidUserActorId(assignedBy);
+
   return await workoutRepo.createAssignment({
     gymId,
     memberId,
     workoutId,
-    assignedBy,
+    assignedBy: actorUserId,
     startDate,
     endDate: endDate || null,
     status: 'active',
@@ -800,6 +804,8 @@ export const reviewReplacementRequestService = async (requestId, { action, revie
     throw new ErrorHandler(`Request has already been ${req.status}.`, 400);
   }
 
+  const actorReviewerId = await resolveValidUserActorId(reviewerId);
+
   if (action === 'approved') {
     const finalExerciseId = approvedExerciseId || req.requestedExerciseId;
     if (!finalExerciseId) {
@@ -812,7 +818,7 @@ export const reviewReplacementRequestService = async (requestId, { action, revie
         requestId,
         {
           status: 'approved',
-          reviewedBy: reviewerId,
+          reviewedBy: actorReviewerId,
           reviewedAt: new Date(),
           reviewerRemarks,
           approvedExerciseId: finalExerciseId
@@ -840,7 +846,7 @@ export const reviewReplacementRequestService = async (requestId, { action, revie
   } else if (action === 'rejected') {
     return await workoutRepo.updateReplacementRequest(requestId, {
       status: 'rejected',
-      reviewedBy: reviewerId,
+      reviewedBy: actorReviewerId,
       reviewedAt: new Date(),
       reviewerRemarks
     });
